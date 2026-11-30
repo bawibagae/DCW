@@ -308,7 +308,10 @@ class SoftButton(Button):
         self.role = role
         self._base_tone = tone
         self._base_text_color = kwargs.get("color", COLOR_TEXT)
-        super().__init__(background_normal="", background_down="", background_color=(0,0,0,0), **kwargs)
+        kwargs.setdefault("background_normal", "")
+        kwargs.setdefault("background_down", "")
+        kwargs.setdefault("background_color", (0, 0, 0, 0))
+        super().__init__(**kwargs)
         with self.canvas.before:
             self._tone = Color(*tone)
             self._shape = RoundedRectangle(radius=[dp(radius)])
