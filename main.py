@@ -319,18 +319,23 @@ class SoftButton(Button):
             self._outline = Line(rounded_rectangle=(0, 0, 0, 0, dp(radius)), width=1)
         self.bind(pos=self._draw, size=self._draw, state=self._draw, disabled=self._draw)
         self._draw()
-    def _draw(self,*_):
-        self._shape.pos=self.pos
-        self._shape.size=self.size
-        self._outline.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(8))
-        self._outline_color.rgba = (1, 1, 1, .82 if self.state == "down" else .60) if self.role != "ghost" else (0, 0, 0, 0)
+    def _draw(self, *_):
+        down = self.state == 'down' and not self.disabled
+        inset = dp(1.5) if down else 0
+        x,y=self.x+inset,self.y+inset
+        w,h=max(0,self.width-2*inset),max(0,self.height-2*inset)
+        self._shape.pos=(x,y); self._shape.size=(w,h)
+        self._outline.rounded_rectangle=(x,y,w,h,dp(8))
+        self._outline_color.rgba = COLOR_INPUT_BORDER if self.role=='secondary' else (0,0,0,0)
+        tone=self._base_tone
         if self.disabled:
-            self._tone.rgba = (0.88, 0.89, 0.91, 1) if self.role == "primary" else (0.94, 0.94, 0.93, 1)
-            self.color = COLOR_MUTED
+            self._tone.rgba=(.87,.90,.91,1); self.color=COLOR_MUTED
+        elif down:
+            self._tone.rgba=COLOR_SURFACE_BLUE if self.role=='ghost' else tuple(v*.86 for v in tone[:3])+(tone[3],)
+            self.color=self._base_text_color
         else:
-            self._tone.rgba = self._base_tone
-            self.color = self._base_text_color
-        self.opacity = 0.88 if self.state == "down" else 1
+            self._tone.rgba=tone; self.color=self._base_text_color
+        self.opacity=1
 
 
 def make_button(text="",bold=False,**kwargs):
@@ -388,20 +393,22 @@ class ModernTextInput(TextInput):
         with self.canvas.before:
             Color(rgba=COLOR_SURFACE)
             self.bg_rect = RoundedRectangle(radius=[dp(10)])
-            self.border_color = Color(rgba=COLOR_INPUT_BORDER)
-            self.border_line = Line(rounded_rectangle=(0,0,0,0,dp(10)), width=1.1)
-            
-        self.bind(pos=self.update_canvas, size=self.update_canvas, focus=self.update_canvas)
+            self.halo_color=Color(1,.85,.05,0)
+            self.halo=Line(width=dp(2))
+            self.border_color=Color(*COLOR_INPUT_BORDER)
+            self.border_line=Line(width=dp(1))
+        self.bind(pos=self.update_canvas,size=self.update_canvas,focus=self.update_canvas)
+        self.update_canvas()
 
-    def update_canvas(self, *args):
-        self.bg_rect.pos = self.pos
-        self.bg_rect.size = self.size
-        self.border_line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(10))
-        # 포커스 시 테두리 색상 변경
-        if self.focus:
-            self.border_color.rgba = COLOR_PRIMARY
-        else:
-            self.border_color.rgba = COLOR_INPUT_BORDER
+    def update_canvas(self,*args):
+        x,y=self.pos; w,h=self.size
+        self.bg_rect.pos=self.pos; self.bg_rect.size=self.size
+        self.halo_color.rgba=(1,.85,.05,1 if self.focus else 0)
+        self.halo.rounded_rectangle=(x,y,w,h,dp(10))
+        inset=dp(3) if self.focus else 0
+        self.border_color.rgba=COLOR_TEXT if self.focus else COLOR_INPUT_BORDER
+        self.border_line.width=dp(1.6 if self.focus else 1)
+        self.border_line.rounded_rectangle=(x+inset,y+inset,max(0,w-2*inset),max(0,h-2*inset),dp(9))
 
 def make_text_input(**kwargs):
     return ModernTextInput(**kwargs)
