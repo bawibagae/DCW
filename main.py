@@ -277,18 +277,18 @@ _Builder.load_string("""
     hint_text_color: 0.36, 0.39, 0.44, 1
 """)
 
-COLOR_BG = (0.972, 0.969, 0.955, 1)           # warm porcelain
-COLOR_SURFACE = (1, 1, 1, 1)
-COLOR_SURFACE_BLUE = (0.92, 0.95, 1, 1)       # calm blue wash
-COLOR_PRIMARY = (0.26, 0.38, 0.93, 1)         # Modern Blue (#4361EE)
-COLOR_PRIMARY_DARK = (0.15, 0.25, 0.75, 1)
-COLOR_PRIMARY_LIGHT = (0.94, 0.95, 0.98, 1)
-COLOR_TEXT = (0.07, 0.08, 0.10, 1)            # #121418 (더 진하게)
-COLOR_MUTED = (0.29, 0.31, 0.34, 1)           # #495057 (흐린 회색 → 진한 회색)
-COLOR_BORDER = (0.91, 0.92, 0.94, 1)          # #E9ECEF
-COLOR_INPUT_BORDER = (0.80, 0.82, 0.86, 1)    # #CCD1DB 입력칸 테두리 (더 또렷하게)
-COLOR_HINT = (0.36, 0.39, 0.44, 1)            # #5C6370 입력칸 안내 글자(placeholder) 전용
-COLOR_SUCCESS = (0.08, 0.52, 0.36, 1)
+COLOR_BG = (0.7882, 0.902, 0.9373, 1)
+COLOR_SURFACE = (0.9569, 0.9882, 1.0, 1)
+COLOR_SURFACE_BLUE = (0.8549, 0.9373, 0.9529, 1)
+COLOR_PRIMARY = (0.6431, 0.2588, 0.0706, 1)
+COLOR_PRIMARY_DARK = (0.4706, 0.1882, 0.0588, 1)
+COLOR_PRIMARY_LIGHT = (1.0, 0.9412, 0.8863, 1)
+COLOR_TEXT = (0.0627, 0.1804, 0.251, 1)
+COLOR_MUTED = (0.2196, 0.3412, 0.4039, 1)
+COLOR_BORDER = (0.6, 0.7294, 0.7725, 1)
+COLOR_INPUT_BORDER = (0.4431, 0.5843, 0.6392, 1)
+COLOR_HINT = (0.2784, 0.3922, 0.451, 1)
+COLOR_SUCCESS = (0.0784, 0.4118, 0.3059, 1)
 
 
 def make_label(text="", font_size=16, bold=False, **kwargs):
@@ -314,7 +314,7 @@ class SoftButton(Button):
         super().__init__(**kwargs)
         with self.canvas.before:
             self._tone = Color(*tone)
-            self._shape = RoundedRectangle(radius=[dp(radius)])
+            self._shape = RoundedRectangle(radius=[dp(8)])
             self._outline_color = Color(0, 0, 0, 0)
             self._outline = Line(rounded_rectangle=(0, 0, 0, 0, dp(radius)), width=1)
         self.bind(pos=self._draw, size=self._draw, state=self._draw, disabled=self._draw)
@@ -322,8 +322,8 @@ class SoftButton(Button):
     def _draw(self,*_):
         self._shape.pos=self.pos
         self._shape.size=self.size
-        self._outline.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(12))
-        self._outline_color.rgba = COLOR_BORDER if self.role == "secondary" else (0, 0, 0, 0)
+        self._outline.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(8))
+        self._outline_color.rgba = (1, 1, 1, .82 if self.state == "down" else .60) if self.role != "ghost" else (0, 0, 0, 0)
         if self.disabled:
             self._tone.rgba = (0.88, 0.89, 0.91, 1) if self.role == "primary" else (0.94, 0.94, 0.93, 1)
             self.color = COLOR_MUTED
@@ -407,38 +407,65 @@ def make_text_input(**kwargs):
     return ModernTextInput(**kwargs)
 
 
+_glass_wash = None
+
+def glass_wash():
+    global _glass_wash
+    if _glass_wash is None:
+        from kivy.graphics.texture import Texture
+        from math import exp
+        n = 64
+        buf = bytearray()
+        for j in range(n):
+            for i in range(n):
+                x, y = i/(n-1), j/(n-1)
+                wave = exp(-12*(y-.22-.56*x)**2)
+                glow = exp(-8*((x-.14)**2+(y-.88)**2))
+                buf.extend((int(188+36*wave+20*glow), int(220+21*wave+9*glow), int(235-8*wave+11*glow),255))
+        tex = Texture.create(size=(n,n), colorfmt='rgba')
+        pixels = bytes(buf)
+        def upload(t):
+            t.blit_buffer(pixels,colorfmt='rgba',bufferfmt='ubyte')
+        upload(tex)
+        tex.add_reload_observer(upload)
+        # Keep callback alive when Android restores the graphics context.
+        glass_wash.reload = upload
+        tex.mag_filter = 'linear'
+        _glass_wash = tex
+    return _glass_wash
+
 class BaseLayout(BoxLayout):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         with self.canvas.before:
-            Color(*COLOR_BG)
-            self._bg = RoundedRectangle(radius=[0])
+            Color(1,1,1,1)
+            self._bg = RoundedRectangle(texture=glass_wash(), radius=[0])
         self.bind(pos=self._update_bg, size=self._update_bg)
+        self._update_bg()
 
     def _update_bg(self, *_):
-        self._bg.pos = self.pos
-        self._bg.size = self.size
-
+        self._bg.pos, self._bg.size = self.pos, self.size
 
 class Card(BoxLayout):
     def __init__(self, **kwargs):
-        orientation = kwargs.pop("orientation", "vertical")
-        padding = kwargs.pop("padding", dp(16))
-        spacing = kwargs.pop("spacing", dp(8))
-        super().__init__(orientation=orientation, padding=padding, spacing=spacing, **kwargs)
+        kwargs.setdefault('orientation','vertical')
+        kwargs.setdefault('padding',dp(16))
+        kwargs.setdefault('spacing',dp(8))
+        super().__init__(**kwargs)
         with self.canvas.before:
-            Color(*COLOR_SURFACE)
-            self._bg = RoundedRectangle(radius=[dp(16)])
-            # 그림자 효과 (간단히 구현)
-            Color(rgba=(0,0,0,0.03))
-            self._shadow = RoundedRectangle(radius=[dp(16)])
-        self.bind(pos=self._update_bg, size=self._update_bg)
+            Color(.12,.34,.42,.09)
+            self._shadow = RoundedRectangle(radius=[dp(8)])
+            Color(.99,1,1,.79)
+            self._bg = RoundedRectangle(radius=[dp(8)])
+            Color(1,1,1,.94)
+            self._rim = Line(width=dp(.85))
+        self.bind(pos=self._update_bg,size=self._update_bg)
+        self._update_bg()
 
-    def _update_bg(self, *_):
-        self._bg.pos = self.pos
-        self._bg.size = self.size
-        self._shadow.pos = (self.x, self.y - dp(2))
-        self._shadow.size = self.size
+    def _update_bg(self,*_):
+        self._bg.pos,self._bg.size=self.pos,self.size
+        self._shadow.pos,self._shadow.size=(self.x,self.y-dp(2)),self.size
+        self._rim.rounded_rectangle=(self.x,self.y,self.width,self.height,dp(8))
 
 
 class KoreanSpinnerOption(SpinnerOption):
