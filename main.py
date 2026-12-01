@@ -291,6 +291,14 @@ COLOR_HINT = (0.2784, 0.3922, 0.451, 1)
 COLOR_SUCCESS = (0.0784, 0.4118, 0.3059, 1)
 
 
+# Set True for the dark shared-surface palette before building the APK.
+DARK_SURFACES = False
+if DARK_SURFACES:
+    COLOR_SURFACE=(.075,.13,.16,1); COLOR_BG=(.05,.10,.13,1)
+    COLOR_SURFACE_BLUE=(.13,.22,.25,1); COLOR_TEXT=(.95,.97,.97,1)
+    COLOR_MUTED=(.76,.84,.85,1); COLOR_HINT=COLOR_MUTED
+    COLOR_BORDER=(.33,.46,.49,1); COLOR_INPUT_BORDER=(.54,.66,.68,1)
+
 def make_label(text="", font_size=16, bold=False, **kwargs):
     color = kwargs.pop("color", COLOR_TEXT)
     return Label(
@@ -329,7 +337,7 @@ class SoftButton(Button):
         self._outline_color.rgba = COLOR_INPUT_BORDER if self.role=='secondary' else (0,0,0,0)
         tone=self._base_tone
         if self.disabled:
-            self._tone.rgba=(.87,.90,.91,1); self.color=COLOR_MUTED
+            self._tone.rgba=COLOR_SURFACE_BLUE; self.color=COLOR_MUTED
         elif down:
             self._tone.rgba=COLOR_SURFACE_BLUE if self.role=='ghost' else tuple(v*.86 for v in tone[:3])+(tone[3],)
             self.color=self._base_text_color
@@ -431,7 +439,7 @@ def glass_wash():
                 ripple = exp(-390*(y-.19-.55*x)**2) + .6*exp(-550*(y-.69+.34*x)**2)
                 buf.extend((int(188-48*ripple+36*wave+20*glow), int(220-19*ripple+21*wave+9*glow), int(235-8*wave+11*glow),255))
         tex = Texture.create(size=(n,n), colorfmt='rgba')
-        pixels = bytes(buf)
+        pixels = bytes((int(v*.17) if DARK_SURFACES and k%4!=3 else v) for k,v in enumerate(buf))
         def upload(t):
             t.blit_buffer(pixels,colorfmt='rgba',bufferfmt='ubyte')
         upload(tex)
@@ -478,14 +486,14 @@ void main(){
  gl_FragColor=vec4(mix(c,vec3(.95,.99,1.),.15)+shine*.37,frag_color.a);
 }'''
 
-class Card(BoxLayout):
+class GlassDock(BoxLayout):
     def __init__(self, **kwargs):
         kwargs.setdefault('orientation','vertical'); kwargs.setdefault('padding',dp(16)); kwargs.setdefault('spacing',dp(8))
         super().__init__(**kwargs)
         from kivy.graphics import RenderContext, Callback, Rectangle
         self._lens = None
         with self.canvas.before:
-            Color(.98,1,1,.72)
+            Color(*COLOR_SURFACE_BLUE)
             self._bg=RoundedRectangle(radius=[dp(10)])
         try:
             from kivy.graphics import opengl as gl
@@ -537,6 +545,21 @@ class Card(BoxLayout):
         if self._lens is not None:
             self._quad.pos,self._quad.size=self.pos,self.size
             self._lens['panel']=(float(max(self.width,1)),float(max(self.height,1))); self._lens['radius']=float(dp(14))
+
+class Card(BoxLayout):
+    """Paper receipt surface; keep all content outside the refraction pass."""
+    def __init__(self, **kw):
+        kw.setdefault('orientation','vertical'); kw.setdefault('spacing',dp(8)); kw.setdefault('padding',dp(16))
+        super().__init__(**kw)
+        with self.canvas.before:
+            Color(.04,.16,.2,.12); self.shadow=RoundedRectangle(radius=[dp(8)])
+            Color(*COLOR_SURFACE); self.paper=RoundedRectangle(radius=[dp(8)])
+            Color(*COLOR_BORDER); self.rule=Line(dash_length=dp(4),dash_offset=dp(3))
+        self.bind(pos=self._paper,size=self._paper); self._paper()
+    def _paper(self,*_):
+        self.shadow.pos=(self.x,self.y-dp(2)); self.shadow.size=self.size
+        self.paper.pos=self.pos; self.paper.size=self.size
+        self.rule.points=(self.x+dp(12),self.y+dp(7),self.right-dp(12),self.y+dp(7))
 
 class KoreanSpinnerOption(SpinnerOption):
     def __init__(self, **kwargs):
@@ -668,7 +691,7 @@ def add_logo_header(screen):
 
 
 def add_page_layout():
-    return BaseLayout(orientation="vertical", padding=dp(24), spacing=dp(16))
+    return BaseLayout(orientation="vertical", padding=[dp(16), dp(14)], spacing=dp(12))
 
 
 # ============================================================
@@ -973,12 +996,12 @@ class HomeScreen(Screen):
 
         history = SESSION_STATE["history"]
         total = sum(int(item.get("total", 0)) for item in history)
-        summary = LandingPanel(COLOR_PRIMARY, orientation="vertical", padding=dp(22), spacing=dp(7), size_hint_y=None, height=dp(166))
-        summary.add_widget(make_label("이번 달 함께 쓴 금액", 14, color=(1,1,1,0.8), size_hint_y=None, height=dp(25)))
+        summary = LandingPanel((.07,.25,.29,1), orientation="vertical", padding=dp(22), spacing=dp(7), size_hint_y=None, height=dp(166))
+        summary.add_widget(make_label("함께 정산한 금액", 14, color=(1,1,1,0.8), size_hint_y=None, height=dp(25)))
         summary.add_widget(make_label(f"{total:,}원", 32, True, color=(1,1,1,1), size_hint_y=None, height=dp(48)))
         summary_row = BoxLayout(size_hint_y=None, height=dp(38))
         summary_row.add_widget(make_label(f"정산 {len(history)}건", 14, color=(1,1,1,0.8)))
-        scan = SoftButton((1,1,1,1), text="영수증 스캔  +", font_name=FONT_BOLD, font_size=dp(14), color=COLOR_PRIMARY, size_hint_x=None, width=dp(128))
+        scan = SoftButton(COLOR_PRIMARY, text="영수증 찍기", font_name=FONT_BOLD, font_size=dp(14), color=(1,1,1,1), size_hint_x=None, width=dp(128))
         scan.bind(on_release=self.start_new_settlement); summary_row.add_widget(scan); summary.add_widget(summary_row); main.add_widget(summary)
 
         recent = Card(size_hint_y=None, height=dp(126))
@@ -992,14 +1015,17 @@ class HomeScreen(Screen):
             recent.add_widget(make_label(f"{item['total']:,}원 · {item['count']}개 영수증", 17, True, size_hint_y=None, height=dp(27)))
         else:
             recent.add_widget(make_label("첫 영수증을 스캔해 정산을 시작해 보세요.", 14, color=COLOR_MUTED, size_hint_y=None, height=dp(46)))
-        main.add_widget(recent)
+        tiles = BoxLayout(orientation="vertical",spacing=dp(10),size_hint_y=None)
+        def fit_tiles(*_):
+            wide=main.width>=dp(620); tiles.orientation="horizontal" if wide else "vertical"; tiles.height=dp(126) if wide else dp(244)
+        main.bind(width=fit_tiles); fit_tiles(); tiles.add_widget(recent)
 
         help_card = Card(size_hint_y=None, height=dp(108))
         help_card.add_widget(make_label("처음이신가요?", 17, True, size_hint_y=None, height=dp(27)))
         help_card.add_widget(make_label("영수증을 촬영하고, 함께한 사람을 선택하면 끝이에요.", 14, color=COLOR_MUTED))
-        main.add_widget(help_card)
+        tiles.add_widget(help_card); main.add_widget(tiles)
 
-        nav = BoxLayout(size_hint_y=None, height=dp(58), spacing=dp(8), padding=[dp(4), dp(4)])
+        nav = GlassDock(orientation="horizontal",size_hint_y=None, height=dp(58), spacing=dp(8), padding=[dp(4), dp(4)])
         home_nav = SoftButton(COLOR_SURFACE_BLUE, radius=12, role="nav_active", text="⌂  홈", font_name=FONT_BOLD, font_size=dp(13), color=COLOR_PRIMARY)
         pay_nav = SoftButton(COLOR_SURFACE, radius=12, role="nav", text="＋  새 정산", font_name=FONT_BOLD, font_size=dp(13), color=COLOR_MUTED)
         pay_nav.bind(on_release=self.start_new_settlement)
@@ -1629,7 +1655,7 @@ class CameraScreen(Screen):
         )
         main.add_widget(self.status)
 
-        action_row = BoxLayout(size_hint_y=None, height=dp(60), spacing=dp(10))
+        action_row = GlassDock(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
         camera_btn = make_button("카메라", size_hint_x=0.5)
         camera_btn.bind(on_press=self.open_camera)
         
@@ -1998,7 +2024,9 @@ class MemberRow(BoxLayout):
         
     def _paint(self):
         active=self.checkbox.active
-        self.name_button.text=self.member
+        self.name_button.text=("선택 · " if active else "") + self.member
+        self.name_button._base_tone=COLOR_PRIMARY if active else COLOR_PRIMARY_LIGHT
+        self.name_button._base_text_color=(1,1,1,1) if active else COLOR_PRIMARY
         self.name_button._tone.rgba=COLOR_PRIMARY if active else COLOR_PRIMARY_LIGHT
         self.name_button.color=(1,1,1,1) if active else COLOR_PRIMARY
         self.minus.disabled=not active
@@ -2133,7 +2161,7 @@ class SettleScreen(Screen):
         self.items_scroll.add_widget(self.items_container)
         main.add_widget(self.items_scroll)
 
-        action_row = BoxLayout(size_hint_y=None, height=dp(60), spacing=dp(10))
+        action_row = GlassDock(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
         add_receipt = make_button("영수증 재선택", size_hint_x=0.35)
         add_receipt.bind(on_press=lambda *_: setattr(self.manager, "current", "camera"))
         settle_btn = make_primary_button("정산 링크 복사하기", size_hint_x=0.65)
