@@ -421,7 +421,8 @@ def glass_wash():
                 x, y = i/(n-1), j/(n-1)
                 wave = exp(-12*(y-.22-.56*x)**2)
                 glow = exp(-8*((x-.14)**2+(y-.88)**2))
-                buf.extend((int(188+36*wave+20*glow), int(220+21*wave+9*glow), int(235-8*wave+11*glow),255))
+                ripple = exp(-390*(y-.19-.55*x)**2) + .6*exp(-550*(y-.69+.34*x)**2)
+                buf.extend((int(188-48*ripple+36*wave+20*glow), int(220-19*ripple+21*wave+9*glow), int(235-8*wave+11*glow),255))
         tex = Texture.create(size=(n,n), colorfmt='rgba')
         pixels = bytes(buf)
         def upload(t):
@@ -446,27 +447,89 @@ class BaseLayout(BoxLayout):
     def _update_bg(self, *_):
         self._bg.pos, self._bg.size = self.pos, self.size
 
+# Capture the currently bound draw target before drawing each glass panel.
+# Reading the active viewport also supports ScrollView's intermediate FBO.
+_lens_source = None
+_LENS_FS = '''$HEADER$
+uniform vec2 panel;
+uniform vec2 viewport_size;
+uniform vec2 viewport_origin;
+uniform float radius;
+void main(){
+ vec2 p=(tex_coord0-.5)*panel;
+ float r=min(radius,min(panel.x,panel.y)*.45);
+ vec2 q=abs(p)-panel*.5+r;
+ float d=length(max(q,0.))+min(max(q.x,q.y),0.)-r;
+ if(d>0.) discard;
+ vec2 n=sign(p)*(length(max(q,0.))>.001 ? normalize(max(q,0.)) : (q.x>q.y ? vec2(1.,0.) : vec2(0.,1.)));
+ float edge=exp(d/max(1.,r*.82));
+ vec2 uv=(gl_FragCoord.xy-viewport_origin)/viewport_size;
+ vec2 bend=n*edge*r*.95/viewport_size;
+ vec2 pad=.5/viewport_size;
+ vec3 c=vec3(texture2D(texture0,clamp(uv-bend*1.10,pad,1.-pad)).r,texture2D(texture0,clamp(uv-bend,pad,1.-pad)).g,texture2D(texture0,clamp(uv-bend*.90,pad,1.-pad)).b);
+ float shine=pow(max(dot(n,normalize(vec2(-.6,.8))),0.),2.)*exp(d/1.8);
+ gl_FragColor=vec4(mix(c,vec3(.95,.99,1.),.15)+shine*.37,frag_color.a);
+}'''
+
 class Card(BoxLayout):
     def __init__(self, **kwargs):
-        kwargs.setdefault('orientation','vertical')
-        kwargs.setdefault('padding',dp(16))
-        kwargs.setdefault('spacing',dp(8))
+        kwargs.setdefault('orientation','vertical'); kwargs.setdefault('padding',dp(16)); kwargs.setdefault('spacing',dp(8))
         super().__init__(**kwargs)
+        from kivy.graphics import RenderContext, Callback, Rectangle
+        self._lens = None
         with self.canvas.before:
-            Color(.12,.34,.42,.09)
-            self._shadow = RoundedRectangle(radius=[dp(8)])
-            Color(.99,1,1,.79)
-            self._bg = RoundedRectangle(radius=[dp(8)])
-            Color(1,1,1,.94)
-            self._rim = Line(width=dp(.85))
-        self.bind(pos=self._update_bg,size=self._update_bg)
-        self._update_bg()
+            Color(.98,1,1,.72)
+            self._bg=RoundedRectangle(radius=[dp(10)])
+        try:
+            from kivy.graphics import opengl as gl
+            from kivy.graphics.texture import Texture
+            self._gl, self._Texture = gl, Texture
+            rc=RenderContext(use_parent_projection=True,use_parent_modelview=True)
+            rc.shader.fs=_LENS_FS
+            if not rc.shader.success: raise RuntimeError('glass shader unavailable')
+            with rc:
+                Color(1,1,1,1)
+                self._quad=Rectangle(size=(0,0))
+            # The fallback surface must not be in the sampled image.
+            self.canvas.before.remove(self._bg)
+            self._capture_cb=Callback(self._capture)
+            self.canvas.before.add(self._capture_cb); self.canvas.before.add(rc)
+            self._lens=rc
+        except Exception as exc:
+            print('Glass initialization:',exc)
+        self.bind(pos=self._update_bg,size=self._update_bg); self._update_bg()
+
+    def _capture(self,*_):
+        global _lens_source
+        gl=self._gl
+        try:
+            x,y,w,h=gl.glGetIntegerv(gl.GL_VIEWPORT)
+            if min(w,h)<1: return
+            if _lens_source is None or tuple(_lens_source.size)!=(w,h):
+                _lens_source=self._Texture.create(size=(w,h),colorfmt='rgba')
+            active=gl.glGetIntegerv(gl.GL_ACTIVE_TEXTURE)[0]; gl.glActiveTexture(gl.GL_TEXTURE0)
+            prev=gl.glGetIntegerv(gl.GL_TEXTURE_BINDING_2D)[0]
+            try:
+                gl.glBindTexture(gl.GL_TEXTURE_2D,_lens_source.id)
+                gl.glCopyTexSubImage2D(gl.GL_TEXTURE_2D,0,0,0,x,y,w,h)
+            finally:
+                gl.glBindTexture(gl.GL_TEXTURE_2D,prev); gl.glActiveTexture(active)
+            if self._quad.texture is not _lens_source: self._quad.texture=_lens_source
+            self._lens['viewport_size']=(float(w),float(h));self._lens['viewport_origin']=(float(x),float(y))
+        except Exception as exc:
+            print('Glass capture unavailable:',exc)
+            from kivy.clock import Clock
+            if not getattr(self,'_fallback_pending',False):
+                self._fallback_pending=True;Clock.schedule_once(self._fallback,0)
+
+    def _fallback(self,*_):
+        self.canvas.before.remove(self._capture_cb);self.canvas.before.remove(self._lens);self._lens=None;self.canvas.before.add(self._bg)
 
     def _update_bg(self,*_):
         self._bg.pos,self._bg.size=self.pos,self.size
-        self._shadow.pos,self._shadow.size=(self.x,self.y-dp(2)),self.size
-        self._rim.rounded_rectangle=(self.x,self.y,self.width,self.height,dp(8))
-
+        if self._lens is not None:
+            self._quad.pos,self._quad.size=self.pos,self.size
+            self._lens['panel']=(float(max(self.width,1)),float(max(self.height,1))); self._lens['radius']=float(dp(14))
 
 class KoreanSpinnerOption(SpinnerOption):
     def __init__(self, **kwargs):
