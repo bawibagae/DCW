@@ -1,0 +1,1 @@
+buildozer.spec [app]에서 icon.filename = %(source.dir)s/assets/DCW_logo.png 설정. source.include_exts에 png 포함. 앱 실행 시 1.5초 뒤 온보딩.

@@ -1,0 +1,4 @@
+Render의 DCW Web Service Start Command: gunicorn oauth_entry:app
+GitHub main의 최신 서버 커밋을 배포하세요. Google·카카오 환경변수와 콘솔 콜백 URI가 일치해야 합니다.
+main.py와 assets를 Android 프로젝트에 복사한 뒤 APK를 다시 빌드하세요.
+외부 브라우저에서 인증을 끝내고 DCW 앱으로 돌아오세요. 기존 계정과 이메일이 같아도 자동으로 연결되지 않습니다.

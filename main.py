@@ -34,7 +34,7 @@ def api_request(method, path, json_data=None, auth=True, timeout=120, token=None
             json=json_data,
             headers=headers,
             timeout=timeout,
-            verify=False  # 안드로이드 SSL 인증서 오류 원천 차단
+            verify=certifi.where()
         )
         
         status_code = response.status_code
@@ -55,18 +55,7 @@ def api_request(method, path, json_data=None, auth=True, timeout=120, token=None
         raise RuntimeError(f"서버 연결 실패\n{url}\n{exc}")
 
 def get_https_context():
-    if platform == "android":
-        # 안드로이드 환경에서는 urllib의 SSL 인증서 경로 참조 오류가 발생하므로 검증을 우회합니다.
-        import ssl
-        return ssl._create_unverified_context()
-    
-    try:
-        import ssl
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        import ssl
-        return ssl._create_unverified_context()
+    return ssl.create_default_context(cafile=certifi.where())
 
 from fractions import Fraction
 from kivy.app import App
@@ -75,7 +64,7 @@ from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
 from kivy.core.window import Window
 from kivy.core.text import LabelBase
-from kivy.graphics import Color, RoundedRectangle, Line
+from kivy.graphics import Color, RoundedRectangle, Line, Rectangle
 from kivy.metrics import dp
 from kivy.properties import NumericProperty
 from kivy.uix.boxlayout import BoxLayout
@@ -219,7 +208,7 @@ def _multipart_upload_image(path, token, timeout=120):
     try:
         with open(path, "rb") as image_file:
             files = {"image": (filename, image_file, mime_type)}
-            response = requests.post(url, headers=headers, files=files, timeout=timeout, verify=False)
+            response = requests.post(url, headers=headers, files=files, timeout=timeout, verify=certifi.where())
             
         status_code = response.status_code
         try:
@@ -881,37 +870,143 @@ def ui_text(box, text, pt=15, bold=False):
     box.add_widget(label)
 
 
+# Native, interactive layouts based on the supplied mobile references.
+REF_WHITE=(1,1,1,1)
+REF_INK=get_color_from_hex('#171717')
+REF_BLUE=get_color_from_hex('#0874F9')
+REF_SKY=get_color_from_hex('#1598EA')
+REF_PALE=get_color_from_hex('#E3F1FF')
+REF_CANVAS=get_color_from_hex('#E9F0F2')
+REF_MUTED=get_color_from_hex('#526270')
+
+
+def ref_box(tone=REF_WHITE, radius=0, **kwargs):
+    kwargs.setdefault('orientation','vertical')
+    box=BoxLayout(**kwargs)
+    with box.canvas.before:
+        Color(*tone)
+        bg=RoundedRectangle(pos=box.pos,size=box.size,radius=[dp(radius)])
+    box.bind(pos=lambda _,v:setattr(bg,'pos',v),size=lambda _,v:setattr(bg,'size',v))
+    return box
+
+
+def ref_label(box,text,pt=14,bold=False,align='left',color=REF_INK,min_height=22):
+    label=make_label(text,pt,bold,color=color,halign=align,valign='middle',size_hint_y=None,height=dp(min_height))
+    label.bind(width=lambda w,v:setattr(w,'text_size',(max(dp(1),v),None)),
+               texture_size=lambda w,v:setattr(w,'height',max(dp(min_height),v[1]+dp(5))))
+    box.add_widget(label)
+    return label
+
+
+def ref_gap(box, height):
+    box.add_widget(Widget(size_hint_y=None,height=dp(height)))
+
+
+def ref_button(box,text,callback,tone=REF_INK,ink=REF_WHITE,height=46,radius=8,**kwargs):
+    button=SoftButton(tone,role='primary',radius=radius,text=text,font_name=FONT_BOLD,
+                      font_size=dp(14),color=ink,size_hint_y=None,height=dp(height),**kwargs)
+    button._shape.radius=[dp(radius)]
+    button.bind(on_release=callback)
+    box.add_widget(button)
+    return button
+
+
+def ref_header(box,title,back=None,end=''):
+    row=BoxLayout(size_hint_y=None,height=dp(46),spacing=dp(4))
+    if back:
+        ref_button(row,'‹' if not end else '×',back,REF_WHITE,REF_MUTED,height=44,size_hint_x=None,width=dp(44))
+    else:
+        row.add_widget(Widget(size_hint_x=None,width=dp(44)))
+    row.add_widget(make_label(title,16,True,color=REF_INK))
+    row.add_widget(make_label(end,11,color=REF_MUTED,size_hint_x=None,width=dp(44)))
+    box.add_widget(row)
+
+
+def ref_logo(box):
+    from kivy.uix.image import Image
+    row=BoxLayout(size_hint_y=None,height=dp(44),spacing=dp(8))
+    row.add_widget(Image(source=os.path.join(BASE_DIR,'assets','DCW_logo.png'),size_hint_x=None,width=dp(32),fit_mode='contain'))
+    text=make_label('DutchPay',18,True,color=REF_BLUE,halign='left',valign='middle')
+    text.bind(size=lambda w,v:setattr(w,'text_size',v))
+    row.add_widget(text)
+    box.add_widget(row)
+
+
+def ref_field(box, title, hint, **kwargs):
+    ref_label(box,title,12,True)
+    widget=TextInput(hint_text=hint,font_name=FONT_REGULAR,font_size=dp(14),
+        background_normal='',background_active='',background_color=get_color_from_hex('#F5F5F5'),
+        foreground_color=REF_INK,hint_text_color=REF_MUTED,cursor_color=REF_BLUE,
+        multiline=False,write_tab=False,padding=(dp(12),dp(11)),size_hint_y=None,height=dp(43),**kwargs)
+    box.add_widget(widget)
+    return widget
+
+
+def ref_doc(box,heading,body,title=None,version=None):
+    ref_logo(box)
+    ref_label(box,heading,22,True,min_height=40)
+    if title:
+        ref_gap(box,9)
+        ref_label(box,title,18,True)
+    if version:
+        ref_label(box,'문서 버전: '+version,12,color=REF_MUTED)
+    if body:
+        for block in re.split(r'\n[ \t]*\n',body):
+            ref_label(box,block,14,color=REF_MUTED)
+
+
+def ref_panel(box,tone=REF_WHITE):
+    panel=ref_box(tone,10,size_hint_y=None,padding=dp(13),spacing=dp(3))
+    panel.bind(minimum_height=panel.setter('height'))
+    box.add_widget(panel)
+    return panel
+
+
+def ref_money(value):
+    try:
+        return f'{int(value):,}원'
+    except (TypeError,ValueError):
+        return '금액 정보 없음'
+
+
 class LandingScreen(Screen):
     def on_enter(self):
         self.page = 0
         self.render()
+        self._slide_timer = Clock.schedule_interval(self.advance, 4)
 
     def render(self):
+        from kivy.uix.image import Image
         self.clear_widgets()
-        main = add_page_layout()
-        data = [('01  /  SCAN','영수증 한 장으로 시작','사진을 올려 메뉴와 금액을 확인해요.','DUTCHPAY / 영수증\n──────────────\n파스타 × 2   28,000원\n샐러드 × 1   12,000원'),('02  /  SPLIT','먹은 양만큼 나누기','메뉴마다 사람과 수량을 골라요.','파스타 2개\n──────────────\n민수 1개   ·   지우 1개'),('03  /  SHARE','정산 링크 보내기','각자 낼 금액을 확인하고 링크를 공유해요.','정산 합계  40,000원\n──────────────\n민수 14,000원\n지우 26,000원')]
-        step,title,body,art = data[self.page]
-        main.add_widget(studio_heading(step,'더치페이'))
-        artbox = Card()
-        artbox.add_widget(make_label(art,19,True))
-        main.add_widget(artbox)
-        ui_text(main,title,23,True)
-        ui_text(main,body)
-        ui_text(main,'   '.join('●' if i==self.page else '○' for i in range(3)),13)
-        ui_action(main,'시작하기' if self.page==2 else '다음', self.advance,True)
-        ui_action(main,'이전' if self.page else '건너뛰기', self.previous if self.page else self.start)
-        self.add_widget(main)
+        title,body=(('영수증 한 장으로 시작해요','사진을 올려 메뉴와 금액을 확인해요.'),
+                    ('먹은 양만큼 나눠요','메뉴마다 각자 먹은 수량을 골라요.'),
+                    ('정산 링크를 보내요','각자 낼 금액을 확인하고 링크를 공유해요.'))[self.page]
+        shell=ref_box()
+        hero=ref_box(get_color_from_hex('#F7F7F7'),padding=(dp(16),dp(12)))
+        hero.add_widget(Image(source=os.path.join(BASE_DIR,'assets',f'onboarding_{self.page+1}.png'),fit_mode='contain'))
+        shell.add_widget(hero)
+        lower=ref_box(padding=(dp(18),dp(9),dp(18),dp(22)),spacing=dp(7),size_hint_y=None)
+        lower.bind(minimum_height=lower.setter('height'))
+        ref_label(lower,'  '.join('●' if i==self.page else '○' for i in range(3)),11,align='center',color=REF_BLUE)
+        ref_label(lower,title,20,True,align='center',min_height=31)
+        ref_label(lower,body,14,align='center',color=REF_MUTED,min_height=30)
+        ref_button(lower,'시작하기',self.start,REF_BLUE,height=42,radius=22,
+                   size_hint_x=.53,pos_hint={'center_x':.5})
+        shell.add_widget(lower)
+        self.add_widget(shell)
 
     def advance(self,*_):
-        if self.page==2:
-            self.start()
-        else:
-            self.page+=1
-            self.render()
-
-    def previous(self,*_):
-        self.page-=1
+        if self.page >= 2:
+            return False
+        self.page += 1
         self.render()
+        return self.page < 2
+
+    def on_pre_leave(self,*_):
+        event = getattr(self,'_slide_timer',None)
+        if event is not None:
+            event.cancel()
+            self._slide_timer = None
 
     def start(self, *_):
         if SESSION_STATE.get("current_user"):
@@ -1032,70 +1127,116 @@ class LoginScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-        shell = add_page_layout()
-        main = ui_scroll(shell)
-        main.add_widget(studio_heading("DUTCHPAY   /   ACCOUNT", "내 계정"))
-
-        title = Label(
-            text="DutchPay에\n오신 것을 환영합니다",
-            color=COLOR_TEXT,
-            font_size=dp(26),
-            font_name=FONT_BOLD,
-            halign='center',
-            valign='bottom',
-            size_hint_y=None,
-            height=dp(90)
-        )
-        title.bind(size=lambda obj,v: setattr(obj, 'text_size', v))
-        main.add_widget(title)
-        
-        main.add_widget(Widget(size_hint_y=None, height=dp(20)))
-
-        self.email_input = make_text_input(
-            hint_text="이메일",
-            input_type='mail', # 모바일 키보드 이메일 모드 (자동완성)
-            multiline=False,
-            size_hint_y=None,
-            height=dp(55),
-        )
-        self.pw_input = make_text_input(
-            hint_text="비밀번호",
-            password=True,
-            multiline=False,
-            size_hint_y=None,
-            height=dp(55),
-        )
-
-        ui_text(main,"이메일",13,True)
-        main.add_widget(self.email_input)
-        ui_text(main,"비밀번호",13,True)
-        main.add_widget(self.pw_input)
-        
-        main.add_widget(Widget(size_hint_y=None, height=dp(10)))
-
-        login = make_primary_button(
-            "로그인",
-            size_hint_y=None,
-            height=dp(55),
-        )
-        login.bind(on_press=self.do_login)
-        main.add_widget(login)
-
-        signup = make_ghost_button(
-            text="계정이 없으신가요? 회원가입",
-            background_normal='',
-            background_color=(0,0,0,0),
-            color=COLOR_MUTED,
-            font_name=FONT_REGULAR,
-            font_size=dp(14),
-            size_hint_y=None,
-            height=dp(40)
-        )
-        signup.bind(on_press=lambda *_: setattr(self.manager, "current", "signup"))
-        main.add_widget(signup)
-        
-        main.add_widget(Widget(size_hint_y=0.3))
+        from kivy.uix.image import Image
+        shell=ref_box(padding=(dp(18),dp(8)))
+        main=ui_scroll(shell)
+        main.spacing=dp(5)
+        ref_logo(main)
+        ref_gap(main,27)
+        ref_label(main,'다시 만나서 반갑습니다!',22,True,align='center',min_height=44)
+        ref_gap(main,12)
+        self.email_input=ref_field(main,'이메일','이메일을 입력하세요',input_type='mail')
+        self.pw_input=ref_field(main,'비밀번호','비밀번호를 입력하세요',password=True)
+        self.pw_input.bind(on_text_validate=lambda *_:self.do_login(login))
+        ref_gap(main,8)
+        login=ref_button(main,'로그인',self.do_login)
+        ref_label(main,'아직 계정이 없나요?',12,align='center',color=REF_MUTED)
+        ref_button(main,'회원가입',lambda *_:setattr(self.manager,'current','signup'),
+                   get_color_from_hex('#F3F3F3'),REF_INK)
+        ref_gap(main,3)
+        for vendor,title,tone in (('kakao','카카오',get_color_from_hex('#FEE500')),('google','구글',get_color_from_hex('#F4F4F4'))):
+            btn=ref_button(main,'     '+title,lambda _,provider=vendor:self.social_login(provider),tone,REF_INK)
+            icon=Image(source=os.path.join(BASE_DIR,'assets',vendor+'_icon.png'),size_hint=(None,None),size=(dp(19),dp(19)))
+            btn.add_widget(icon)
+            def place(w,_,pic=icon):
+                pic.center=(w.center_x-dp(20),w.center_y)
+            btn.bind(size=place,pos=place)
+            place(btn,None)
+        self.social_status=ref_label(main,'',12,align='center',color=REF_MUTED,min_height=0)
+        cancel=ref_button(main,'소셜 로그인 취소',lambda *_:self.cancel_social(),REF_WHITE,REF_MUTED,height=38)
+        def status_changed(_,text):
+            cancel.height=dp(38 if text else 0)
+            cancel.opacity=1 if text else 0
+            cancel.disabled=not bool(text)
+        self.social_status.bind(text=status_changed)
+        status_changed(self.social_status,'')
         self.add_widget(shell)
+
+    def on_leave(self, *_):
+        self.cancel_social()
+
+    def cancel_social(self):
+        job = getattr(self, '_social', None)
+        if job:
+            job.set()
+        self._social = None
+        self.social_status.text = ''
+
+    def social_login(self, vendor):
+        import hashlib
+        import secrets
+        self.cancel_social()
+        job = self._social = threading.Event()
+        key = secrets.token_hex(32)
+        self.social_status.text = '브라우저에서 계정을 선택해 주세요.'
+
+        def finish(data=None, error=None):
+            if self._social is not job or self.manager.current != self.name:
+                return
+            self.cancel_social()
+            if error:
+                show_message('소셜 로그인', error)
+            else:
+                self.login_success(data)
+
+        def open_browser(url):
+            if job.is_set():
+                return
+            try:
+                if platform == 'android':
+                    from jnius import autoclass
+                    activity = autoclass('org.kivy.android.PythonActivity').mActivity
+                    Intent = autoclass('android.content.Intent')
+                    Uri = autoclass('android.net.Uri')
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                else:
+                    import webbrowser
+                    if not webbrowser.open(url):
+                        raise RuntimeError()
+            except Exception:
+                finish(error='로그인 브라우저를 열 수 없습니다.')
+
+        def post(endpoint, payload):
+            if urllib.parse.urlsplit(API_BASE_URL).scheme != 'https':
+                raise ValueError('소셜 로그인은 HTTPS 서버에서만 사용할 수 있습니다.')
+            response = requests.post(API_BASE_URL + '/api/auth/' + vendor + '/' + endpoint,
+                                     json=payload, verify=certifi.where(), timeout=(8,20), allow_redirects=False)
+            if response.status_code == 404:
+                raise ValueError('서버에 소셜 로그인 경로가 아직 배포되지 않았습니다.')
+            if not response.ok:
+                raise ValueError(response.json().get('error', '서버 요청에 실패했습니다.'))
+            return response.json()
+
+        def worker():
+            try:
+                prepared = post('prepare', {'challenge': hashlib.sha256(key.encode()).hexdigest()})
+                state, url = prepared['state'], prepared['url']
+                if not re.fullmatch('[a-f0-9]{64}', state) or url != API_BASE_URL + '/api/auth/' + vendor + '/authorize?state=' + state:
+                    raise ValueError('서버 로그인 주소가 앱 설정과 일치하지 않습니다.')
+                Clock.schedule_once(lambda dt: open_browser(url), 0)
+                end = time.monotonic() + 295
+                while not job.wait(2.5) and time.monotonic() < end:
+                    data = post('exchange', {'state': state, 'verifier': key})
+                    if data.get('status') != 'pending':
+                        Clock.schedule_once(lambda dt: finish(data=data), 0)
+                        return
+                if not job.is_set():
+                    Clock.schedule_once(lambda dt: finish(error='로그인 시간이 만료됐습니다.'), 0)
+            except Exception as exc:
+                msg = str(exc) if type(exc) is ValueError else '서버 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.'
+                Clock.schedule_once(lambda dt, message=msg: finish(error=message), 0)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def do_login(self, btn_instance, *args):
         email = self.email_input.text.strip()
@@ -1108,6 +1249,13 @@ class LoginScreen(Screen):
                 {"email":email,"password":pw},self.login_success)
 
     def login_success(self, data):
+        consent = self.manager.get_screen('terms')
+        consent.pending = data
+        self.email_input.text = ''
+        self.pw_input.text = ''
+        self.manager.current = 'terms'
+
+    def finish_login(self, data):
         SESSION_STATE["token"] = data["token"]
         SESSION_STATE["current_user"] = data["user"]
         self.email_input.text = ""
@@ -1117,6 +1265,88 @@ class LoginScreen(Screen):
         load_history_from_server()
         App.get_running_app().start_notification_polling()
         self.manager.current = "home"
+        register_android_push()
+
+
+class TermsConsentScreen(Screen):
+    pending = None
+
+    def on_enter(self, *_):
+        self.reload_terms()
+
+    def reload_terms(self, *_):
+        self.render('약관을 불러오는 중이에요. 잠시만 기다려 주세요.')
+        self.call_terms('GET', None, self.got_terms, self.show_error)
+
+    def call_terms(self, method, payload, ok, fail):
+        pending = self.pending
+        if not pending:
+            return
+
+        def deliver(handler, value):
+            if self.pending is pending and self.manager and self.manager.current == self.name:
+                handler(value)
+
+        def worker():
+            try:
+                result = api_request(method, '/api/terms/current', payload,
+                                     token=pending['token'], timeout=20)
+            except Exception:
+                Clock.schedule_once(lambda dt: deliver(fail, '약관을 확인하거나 저장하지 못했어요. 다시 불러와 주세요.'), 0)
+            else:
+                Clock.schedule_once(lambda dt: deliver(ok, result), 0)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def render(self, message=None, doc=None, retry=False):
+        self.clear_widgets()
+        shell=ref_box(padding=(dp(19),dp(10)),spacing=dp(6))
+        contents=ui_scroll(shell)
+        contents.spacing=dp(8)
+        ref_doc(contents,'이용약관',doc['body'] if doc else message,
+                title=doc['title'] if doc else None,version=doc['version'] if doc else None)
+        if doc:
+            ref_button(shell,'동의하고 시작하기',lambda *_:self.accept(doc),REF_BLUE)
+        if retry:
+            ref_button(shell,'약관 다시 불러오기',self.reload_terms,REF_BLUE)
+        ref_button(shell,'동의하지 않고 로그아웃',self.decline,REF_WHITE,REF_MUTED,height=39)
+        self.add_widget(shell)
+
+    def got_terms(self, doc):
+        if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) and doc[k] for k in ('title', 'body', 'version', 'digest')):
+            self.show_error('서버에서 유효한 약관을 받지 못했어요.')
+        elif doc.get('accepted_at'):
+            self.proceed()
+        else:
+            self.render(doc=doc)
+
+    def accept(self, doc):
+        self.render('동의 이력을 서버에 저장하고 있어요.')
+        def saved(result):
+            if (not isinstance(result, dict) or not result.get('accepted_at') or
+                    result.get('version') != doc['version'] or result.get('digest') != doc['digest']):
+                self.show_error('동의가 저장됐는지 확인하지 못했어요.')
+                return
+            self.proceed()
+        self.call_terms('POST', {'accepted': True, 'version': doc['version'],
+                                 'digest': doc['digest']}, saved, self.show_error)
+
+    def show_error(self, message):
+        self.render(message, retry=True)
+
+    def proceed(self):
+        data, self.pending = self.pending, None
+        self.manager.get_screen('login').finish_login(data)
+
+    def decline(self, *_):
+        data, self.pending = self.pending, None
+        if data:
+            def logout():
+                try:
+                    api_request('POST', '/api/auth/logout', {}, token=data['token'], timeout=10)
+                except Exception:
+                    pass
+            threading.Thread(target=logout, daemon=True).start()
+        self.manager.current = 'login'
 
 
 class SignupScreen(Screen):
@@ -1125,59 +1355,22 @@ class SignupScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-        shell = add_page_layout()
-        main = ui_scroll(shell)
-        main.add_widget(studio_heading("DUTCHPAY   /   ACCOUNT", "내 계정"))
-
-        title = Label(
-            text="회원가입",
-            color=COLOR_TEXT,
-            font_size=dp(26),
-            font_name=FONT_BOLD,
-            halign='center',
-            valign='bottom',
-            size_hint_y=None,
-            height=dp(60)
-        )
-        title.bind(size=lambda obj,v: setattr(obj, 'text_size', v))
-        main.add_widget(title)
-        
-        main.add_widget(Widget(size_hint_y=None, height=dp(20)))
-
-        self.name_input = make_text_input(hint_text="이름", multiline=False, size_hint_y=None, height=dp(55))
-        self.email_input = make_text_input(hint_text="이메일", input_type='mail', multiline=False, size_hint_y=None, height=dp(55))
-        self.pw_input = make_text_input(hint_text="비밀번호 (6자 이상)", password=True, multiline=False, size_hint_y=None, height=dp(55))
-        
-        ui_text(main,"이름",13,True)
-        main.add_widget(self.name_input)
-        ui_text(main,"이메일",13,True)
-        main.add_widget(self.email_input)
-        ui_text(main,"비밀번호",13,True)
-        main.add_widget(self.pw_input)
-        
-        main.add_widget(Widget(size_hint_y=None, height=dp(10)))
-
-        submit = make_primary_button(
-            "가입완료",
-            size_hint_y=None,
-            height=dp(55),
-        )
-        submit.bind(on_press=self.do_signup)
-        main.add_widget(submit)
-
-        cancel = make_ghost_button(
-            text="로그인으로 돌아가기",
-            background_normal='',
-            background_color=(0,0,0,0),
-            color=COLOR_MUTED,
-            font_name=FONT_REGULAR,
-            font_size=dp(14),
-            size_hint_y=None,
-            height=dp(40)
-        )
-        cancel.bind(on_press=lambda *_: setattr(self.manager, "current", "login"))
-        main.add_widget(cancel)
-        main.add_widget(Widget(size_hint_y=0.25))
+        shell=ref_box(padding=(dp(18),dp(8)))
+        main=ui_scroll(shell)
+        main.spacing=dp(6)
+        ref_logo(main)
+        ref_gap(main,26)
+        ref_label(main,'정산메이트 회원가입',21,True,align='center',min_height=39)
+        ref_label(main,'간단한 정보만 입력하면 시작할 수 있어요.',12,align='center',color=REF_BLUE)
+        ref_gap(main,13)
+        self.name_input=ref_field(main,'이름','이름을 입력하세요')
+        self.email_input=ref_field(main,'이메일','이메일을 입력하세요',input_type='mail')
+        self.pw_input=ref_field(main,'비밀번호','비밀번호 (6자 이상)',password=True)
+        self.confirm_input=ref_field(main,'비밀번호 확인','비밀번호를 다시 입력하세요',password=True)
+        ref_gap(main,8)
+        ref_label(main,'이용약관은 가입 후 첫 로그인에서 확인해요.',12,color=REF_MUTED)
+        ref_button(main,'가입 신청',self.do_signup)
+        ref_button(main,'로그인으로 돌아가기',lambda *_:setattr(self.manager,'current','login'),REF_WHITE,REF_BLUE,height=38)
         self.add_widget(shell)
 
     def do_signup(self, btn_instance, *args):
@@ -1191,16 +1384,27 @@ class SignupScreen(Screen):
         if len(pw)<6:
             show_message("안내","비밀번호는 6자 이상 입력해 주세요.")
             return
+        if pw != self.confirm_input.text.strip():
+            show_message("안내", "비밀번호 확인이 일치하지 않아요.")
+            return
         auth_submit(self, btn_instance, "/api/auth/register",
                 {"name":name,"email":email,"password":pw},lambda data:self.signup_success())
 
     def signup_success(self):
-        self.name_input.text = ""
-        self.email_input.text = ""
-        self.pw_input.text = ""
-        show_toast("회원가입이 완료되었습니다.")
-        self.manager.current = "login"
-
+        for field in (self.name_input,self.email_input,self.pw_input,self.confirm_input):
+            field.text=''
+        card=ref_box(REF_WHITE,15,padding=dp(18),spacing=dp(9))
+        popup=Popup(title='',separator_height=0,content=card,size_hint=(.86,None),height=dp(210),
+                    background='',background_color=(0,0,0,0),auto_dismiss=False)
+        card.add_widget(Widget())
+        ref_label(card,'✓',27,True,align='center',color=REF_BLUE)
+        ref_label(card,'회원가입이 완료되었어요',18,True,align='center',min_height=34)
+        ref_label(card,'로그인해서 정산을 시작해 보세요.',13,align='center',color=REF_MUTED)
+        def finish(*_):
+            popup.dismiss()
+            self.manager.current='login'
+        ref_button(card,'확인',finish)
+        popup.open()
 
 # ============================================================
 # FRIENDS
@@ -1279,41 +1483,31 @@ class FriendsScreen(Screen):
 # ============================================================
 class MyPageScreen(Screen):
     def on_enter(self):
+        from kivy.uix.image import Image
         self.clear_widgets()
-        main = add_page_layout()
-        main.add_widget(add_logo_header(self))
-
-        user = SESSION_STATE["current_user"]
+        user=SESSION_STATE.get('current_user')
         if not user:
-            self.manager.current = "login"
+            self.manager.current='login'
             return
-
-        main.add_widget(studio_heading("PROFILE", "내 정보"))
-
-        card = Card(size_hint_y=None, height=dp(110))
-        card.add_widget(make_label(f"이름: {user['name']}", 18, True, size_hint_y=None, height=dp(38)))
-        card.add_widget(make_label(f"이메일: {user['email']}", 15, color=COLOR_MUTED, size_hint_y=None, height=dp(30)))
-        main.add_widget(card)
-        
-        main.add_widget(Widget(size_hint_y=None, height=dp(20)))
-
-        friends = make_button("친구 관리", size_hint_y=None, height=dp(55))
-        friends.bind(on_press=lambda *_: setattr(self.manager, "current", "friends"))
-        main.add_widget(friends)
-
-        notifications = make_button("알림 보기", size_hint_y=None, height=dp(55))
-        notifications.bind(on_press=lambda *_: setattr(self.manager, "current", "notifications"))
-        main.add_widget(notifications)
-        ui_action(main,"정산 내역",lambda *_:setattr(self.manager,"current","history"))
-        ui_action(main,"정산 튜토리얼",lambda *_:open_guide(self))
-        
-        main.add_widget(Widget(size_hint_y=None, height=dp(10)))
-
-        logout = make_destructive_button("로그아웃", height=dp(52))
-        logout.bind(on_press=self.do_logout)
-        main.add_widget(logout)
-        main.add_widget(Widget())
-        self.add_widget(main)
+        shell=ref_box(padding=(dp(17),dp(8)))
+        ref_header(shell,'내 프로필',lambda *_:setattr(self.manager,'current','home'))
+        body=ui_scroll(shell)
+        ref_gap(body,25)
+        body.add_widget(Image(source=os.path.join(BASE_DIR,'assets','profile_avatar.png'),
+                              size_hint=(None,None),size=(dp(64),dp(64)),pos_hint={'center_x':.5},fit_mode='contain'))
+        ref_label(body,str(user.get('name') or '사용자'),18,True,align='center')
+        if user.get('email'):
+            ref_label(body,str(user['email']),12,align='center',color=REF_MUTED)
+        shortcuts=BoxLayout(size_hint_y=None,height=dp(66),spacing=dp(4))
+        for symbol,label,dest in [('♧','친구','friends'),('≡','정산 내역','history'),('◉','알림','notifications')]:
+            ref_button(shortcuts,symbol+'\n'+label,lambda *_,where=dest:setattr(self.manager,'current',where),
+                       REF_WHITE,REF_MUTED,height=60)
+        ref_button(shortcuts,'↪\n로그아웃',self.do_logout,REF_WHITE,get_color_from_hex('#B73732'),height=60)
+        body.add_widget(shortcuts)
+        ref_gap(body,18)
+        ref_label(body,'사용 안내',14,True,color=REF_MUTED)
+        ref_button(body,'정산 튜토리얼  ›',lambda *_:open_guide(self),get_color_from_hex('#F6F8F9'),REF_INK)
+        self.add_widget(shell)
 
     def do_logout(self, *_):
         token = SESSION_STATE.get("token")
@@ -1329,41 +1523,90 @@ class MyPageScreen(Screen):
 # ============================================================
 # NOTIFICATIONS
 # ============================================================
+def register_android_push(interactive=False):
+    session = SESSION_STATE.get('token')
+    if platform != 'android' or not session:
+        if interactive:
+            show_message('입금 알림', 'Android 앱에서 로그인한 뒤 알림을 켜 주세요.')
+        return
+    def problem(message):
+        if interactive and SESSION_STATE.get('token') == session:
+            show_message('입금 알림', message)
+    try:
+        from android.permissions import check_permission, request_permissions
+        from jnius import autoclass
+        access = 'android.permission.POST_NOTIFICATIONS'
+        if autoclass('android.os.Build$VERSION').SDK_INT >= 33 and not check_permission(access):
+            if interactive:
+                def permission_result(_permissions, grants):
+                    if grants and all(grants):
+                        Clock.schedule_once(lambda dt: register_android_push(True), .3)
+                    else:
+                        Clock.schedule_once(lambda dt: problem('설정에서 이 앱의 알림 권한을 허용해 주세요.'), 0)
+                request_permissions([access], permission_result)
+            return
+        task = autoclass('com.google.firebase.messaging.FirebaseMessaging').getInstance().getToken()
+    except Exception:
+        problem('이 APK에 Firebase 설정이 포함되어 있는지 확인해 주세요.')
+        return
+    until = time.monotonic() + 20
+    def poll(dt):
+        if SESSION_STATE.get('token') != session:
+            return False
+        try:
+            if not task.isComplete():
+                if time.monotonic() < until:
+                    return True
+                problem('기기 등록 시간이 초과됐어요. 인터넷 연결을 확인해 주세요.')
+                return False
+            if not task.isSuccessful():
+                problem('알림용 기기 등록에 실패했어요.')
+                return False
+            token = str(task.getResult())
+        except Exception:
+            problem('알림용 기기 등록에 실패했어요.')
+            return False
+        def registered(_data):
+            if interactive and SESSION_STATE.get('token') == session:
+                show_toast('입금 알림 기기가 등록됐어요.')
+        async_api('POST', '/api/push/devices', {'token': token}, registered, problem)
+        return False
+    Clock.schedule_interval(poll, .3)
+
+
+def enable_android_notifications(*_):
+    register_android_push(True)
+
+
 class NotificationsScreen(Screen):
     def on_enter(self):
         self.clear_widgets()
-        main = add_page_layout()
-        main.add_widget(add_logo_header(self))
-        main.add_widget(studio_heading("INBOX", "알림"))
-
-        scroll = ScrollView()
-        self.box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12))
-        self.box.bind(minimum_height=self.box.setter("height"))
-        scroll.add_widget(self.box)
-        main.add_widget(scroll)
-
+        main=ref_box(REF_CANVAS,padding=(dp(16),dp(8)),spacing=dp(6))
+        ref_header(main,'알림',lambda *_:setattr(self.manager,'current','mypage'))
+        self.box=ui_scroll(main)
+        ref_button(main,'입금 푸시 켜기',enable_android_notifications,REF_BLUE)
         self.add_widget(main)
         self.render()
-
-        if SESSION_STATE["current_user"]:
+        if SESSION_STATE['current_user']:
             load_notifications_from_server()
 
     def render(self):
         self.box.clear_widgets()
-        notifications = SESSION_STATE.get("notifications", [])
+        notifications=SESSION_STATE.get('notifications') or []
         if not notifications:
-            self.box.add_widget(make_label("새 알림이 없습니다.", color=COLOR_MUTED, size_hint_y=None, height=dp(60), halign="center"))
-            return
-
-        for n in notifications:
-            title = f"● {n['title']}" if not n.get("read") else n["title"]
-            card = Card(size_hint_y=None, height=dp(118))
-            card.add_widget(make_label(title, 17, True, size_hint_y=None, height=dp(30)))
-            card.add_widget(make_label(n["message"], 14, color=COLOR_MUTED, size_hint_y=None, height=dp(34)))
-            card.add_widget(make_label(n["created_at"][:16].replace("T", " "),
-                                       12, color=COLOR_BORDER, size_hint_y=None, height=dp(20)))
-            self.box.add_widget(card)
-
+            ref_label(self.box,'새 알림이 없어요.',14,align='center',color=REF_MUTED,min_height=66)
+        for n in sorted(notifications,key=lambda x:str(x.get('created_at','')),reverse=True):
+            card=ref_panel(self.box)
+            top=BoxLayout(size_hint_y=None,height=dp(30),spacing=dp(8))
+            icon=ref_box(REF_BLUE,7,size_hint_x=None,width=dp(30))
+            icon.add_widget(make_label('D',14,True,color=REF_WHITE))
+            top.add_widget(icon)
+            top.add_widget(make_label('더치페이',12,True,color=REF_INK))
+            top.add_widget(make_label(str(n.get('created_at') or '')[:16].replace('T',' '),11,color=REF_MUTED))
+            card.add_widget(top)
+            ref_label(card,str(n.get('title') or '새 알림'),15,True)
+            if n.get('message'):
+                ref_label(card,str(n['message']),13,color=REF_MUTED)
 
 # ============================================================
 # CAMERA
@@ -1581,6 +1824,64 @@ class PhoneCamera(BoxLayout):
         self.on_close()
 
 
+def clean_ocr_receipt(data):
+    import unicodedata
+    data = data if isinstance(data, dict) else {}
+    def digits(value):
+        text = unicodedata.normalize('NFKC', str(value)).strip()
+        if not re.fullmatch(r'(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})(?:\s*원)?', text):
+            return None
+        return int(text.replace(',', '').replace('원', '').strip())
+    items = []
+    rejected = 0
+    for row in data.get('items') or []:
+        if not isinstance(row, dict):
+            rejected += 1
+            continue
+        name = ' '.join(unicodedata.normalize('NFKC',str(row.get('item') or '')).split())
+        price, qty = digits(row.get('price')), digits(row.get('qty',1))
+        meta = re.match(r'^(사업자\s*등록|승인\s*번호|카드\s*번호|거래\s*번호|전화\s*번호|부가세|과세\s*금액|결제\s*금액|합계|총액|현금\s*영수증)(?:\s|[:：]|$)',name)
+        if not re.search('[가-힣A-Za-z]',name) or meta or price is None or price<=0 or qty is None or not 1<=qty<=999:
+            rejected += 1
+            continue
+        items.append({'item':name.replace('|','/'), 'qty':qty,'price':price})
+    total = digits(data.get('total')) or 0
+    warnings = []
+    if rejected:
+        warnings.append(f'번호 또는 불명확한 줄 {rejected}개를 제외했어요.')
+    if items and total and sum(x['price'] for x in items)!=total:
+        warnings.append('품목 금액의 합과 영수증 총액을 비교해 주세요.')
+    return dict(data,items=items,total=total,warnings=warnings or (data.get('warnings') if isinstance(data.get('warnings'),list) else []))
+
+
+def upload_receipt_with_retry(path, token):
+    try:
+        from PIL import Image, ImageOps, ImageFilter
+    except ImportError:
+        return clean_ocr_receipt(_multipart_upload_image(path, token))
+    with tempfile.TemporaryDirectory(prefix='dcw-scan-') as folder:
+        try:
+            with Image.open(path) as image:
+                if image.width * image.height > 36_000_000:
+                    return clean_ocr_receipt(_multipart_upload_image(path,token))
+                rgb = ImageOps.exif_transpose(image).convert('RGB')
+                rgb.thumbnail((2600,2600), Image.Resampling.LANCZOS)
+                normal=os.path.join(folder,'receipt.jpg')
+                rgb.save(normal,quality=94,subsampling=0)
+        except (OSError,ValueError):
+            return clean_ocr_receipt(_multipart_upload_image(path,token))
+        first=clean_ocr_receipt(_multipart_upload_image(normal,token))
+        if first['items']:
+            return first
+        enhanced=os.path.join(folder,'receipt_contrast.jpg')
+        ImageOps.autocontrast(ImageOps.grayscale(rgb),cutoff=1).filter(ImageFilter.UnsharpMask(radius=1.4,percent=105,threshold=4)).save(enhanced,quality=95)
+        try:
+            second=clean_ocr_receipt(_multipart_upload_image(enhanced,token))
+            return second if second['items'] else first
+        except Exception:
+            return first
+
+
 class CameraScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1668,20 +1969,21 @@ class CameraScreen(Screen):
         self.build_ui()
 
     def open_camera(self, *_):
-        guide = BoxLayout(orientation='vertical', padding=dp(18), spacing=dp(8))
-        dlg = Popup(title='카메라 사용 안내', title_font=FONT_BOLD, content=guide, size_hint=(.92,.65))
-        body = ui_scroll(guide)
-        ui_text(body,'01  사용 목적',17,True)
-        ui_text(body,'카메라는 정산할 영수증을 촬영하는 데 사용합니다.')
-        ui_text(body,'02  사진 처리',17,True)
-        ui_text(body,'촬영한 영수증은 메뉴와 금액을 인식하기 위해 서버에 전송됩니다. 필요 없는 개인정보는 촬영 전에 가려 주세요.')
-        ui_text(body,'03  권한 선택',17,True)
-        ui_text(body,'카메라 권한은 기기에서 직접 선택할 수 있습니다. 촬영하지 않고 갤러리 사진을 선택할 수도 있습니다.')
+        guide=ref_box(REF_WHITE,14,padding=dp(18),spacing=dp(7))
+        dlg=Popup(title='',separator_height=0,content=guide,size_hint=(.95,.85),background='',background_color=(0,0,0,0))
+        body=ui_scroll(guide)
+        ref_doc(body,'카메라 사용 안내',None)
+        for heading,text in (
+            ('01 사용 목적','정산할 영수증을 촬영하는 데 카메라를 사용해요.'),
+            ('02 사진 처리','영수증은 메뉴와 금액을 인식하기 위해 서버에 전송돼요. 촬영 전에 불필요한 개인정보는 가려 주세요.'),
+            ('03 권한 선택','카메라 권한은 기기에서 직접 선택할 수 있어요. 촬영하지 않고 갤러리에서 사진을 고를 수도 있어요.')):
+            ref_label(body,heading,15,True)
+            ref_label(body,text,14,color=REF_MUTED)
         def proceed(*_):
             dlg.dismiss()
             self.open_camera_preview()
-        ui_action(guide,'확인하고 계속',proceed,True)
-        ui_action(guide,'취소',lambda *_:dlg.dismiss())
+        ref_button(guide,'확인하고 계속',proceed,REF_BLUE)
+        ref_button(guide,'취소',lambda *_:dlg.dismiss(),REF_WHITE,REF_MUTED,height=38)
         dlg.open()
 
     def open_camera_preview(self):
@@ -1832,13 +2134,12 @@ class CameraScreen(Screen):
                 return
             if not data or not data.get("items"):
                 self.status.text = "분석 실패: 직접 입력해주세요."
-                show_message("안내", "영수증 품목을 명확하게 인식하지 못했습니다.\n직접 입력할 수 있습니다.")
                 self.review_receipt(data or {"items": [], "total": 0})
                 return
             self.review_receipt(data)
         def worker():
             try:
-                data = _multipart_upload_image(path, token)
+                data = upload_receipt_with_retry(path, token)
                 Clock.schedule_once(lambda _dt, value=data: completed(data=value), 0)
             except Exception as exc:
                 Clock.schedule_once(lambda _dt, msg=str(exc): completed(error=msg), 0)
@@ -2497,7 +2798,7 @@ def load_history_from_server():
         root = App.get_running_app().root
         if root.current == "home":
             root.get_screen("home").on_enter()
-        elif root.current == "history":
+        elif root.current == "history" and not getattr(root.get_screen("history"),'showing_detail',False):
             root.get_screen("history").render()
 
     async_api("GET", "/api/settlements?mine=1", None, success, lambda _err: None)
@@ -2512,74 +2813,138 @@ class SmoothTransition(FadeTransition):
     direction = StringProperty("left")
 
 
+def mobile_header(box, title, back, marker='', close=False):
+    row=BoxLayout(size_hint_y=None,height=dp(48),spacing=dp(5))
+    button=make_ghost_button('닫기' if close else '뒤로',size_hint=(None,1),width=dp(60))
+    button.bind(on_release=back)
+    row.add_widget(button)
+    row.add_widget(make_label(title,18,True))
+    row.add_widget(make_label(marker,12,color=COLOR_MUTED,size_hint_x=None,width=dp(60)))
+    box.add_widget(row)
+
+
+def mobile_surface():
+    root=BoxLayout(orientation='vertical',padding=dp(20),spacing=dp(10))
+    with root.canvas.before:
+        Color(1,1,1,1)
+        paint=Rectangle(pos=root.pos,size=root.size)
+    root.bind(pos=lambda _,v:setattr(paint,'pos',v),size=lambda _,v:setattr(paint,'size',v))
+    return root
+
+
 class GuideScreen(Screen):
+    PAGES=(('정산을 시작해요','새 정산을 열고 영수증을 준비하세요.'),
+           ('영수증을 추가해요','카메라로 촬영하거나 갤러리에서 고르세요.'),
+           ('메뉴와 금액을 확인해요','사진에서 읽은 메뉴와 수량, 가격을 확인하세요.'),
+           ('함께 먹은 사람을 골라요','메뉴별로 각자가 먹은 수량을 나눠 주세요.'),
+           ('정산 링크를 보내요','사람별 부담액을 확인하고 링크를 공유하세요.'))
+
     def on_enter(self):
         self.page=0
         self.render()
 
+    def close(self,*_):
+        self.manager.current=getattr(self,'back_to','home')
+
     def render(self):
+        from kivy.uix.image import Image
         self.clear_widgets()
-        main=add_page_layout()
-        main.add_widget(studio_heading(f'{self.page+1} / 4','정산 튜토리얼'))
-        pages=[('영수증 추가','촬영하거나 저장된 사진을 선택하세요.'),('메뉴 확인','인식된 메뉴 이름, 수량, 금액을 확인하세요.'),('사람별 배분','각 메뉴를 먹은 사람과 수량을 선택하세요.'),('링크 공유','배분을 마친 뒤 정산 링크를 복사하세요.')]
-        title,text=pages[self.page]
-        panel=Card()
-        panel.add_widget(make_label(f'{self.page+1:02}',54,True,color=COLOR_PRIMARY))
-        main.add_widget(panel)
-        ui_text(main,title,23,True)
-        ui_text(main,text)
-        row=BoxLayout(size_hint_y=None,height=dp(48),spacing=dp(8))
-        ui_action(row,'이전' if self.page else '닫기',lambda *_:self.move(-1))
-        ui_action(row,'완료' if self.page==3 else '다음',lambda *_:self.move(1),True)
+        main=ref_box(padding=(dp(14),dp(8),dp(14),dp(15)),spacing=dp(6))
+        ref_header(main,'',self.close,f'{self.page+1} / 5')
+        middle=ref_box()
+        middle.add_widget(Widget(size_hint_y=.75))
+        middle.add_widget(Image(source=os.path.join(BASE_DIR,'assets',f'guide_{self.page+1}.png'),fit_mode='contain',size_hint_y=1))
+        title,text=self.PAGES[self.page]
+        ref_label(middle,title,18,True,align='center',min_height=36)
+        ref_label(middle,text,13,align='center',color=REF_MUTED)
+        middle.add_widget(Widget(size_hint_y=.58))
+        main.add_widget(middle)
+        row=BoxLayout(size_hint_y=None,height=dp(44),spacing=dp(9))
+        previous=ref_button(row,'이전',lambda *_:self.move(-1),REF_PALE,REF_MUTED,height=44)
+        previous.disabled=self.page==0
+        ref_button(row,'완료' if self.page==4 else '다음',lambda *_:self.move(1),REF_SKY,height=44)
         main.add_widget(row)
         self.add_widget(main)
 
     def move(self,delta):
-        if 0<=self.page+delta<4:
-            self.page+=delta
+        step=self.page+delta
+        if 0<=step<5:
+            self.page=step
             self.render()
-        else:
-            self.manager.current=getattr(self,'back_to','home')
+        elif step==5:
+            self.close()
 
 
 class HistoryScreen(Screen):
+    showing_detail=False
+
     def on_enter(self):
         self.render()
         load_history_from_server()
 
     def render(self):
+        self.showing_detail=False
         self.clear_widgets()
-        main=add_page_layout()
-        main.add_widget(studio_heading('HISTORY','정산 내역'))
+        main=ref_box(REF_CANVAS,padding=(dp(15),dp(8)))
+        ref_header(main,'정산 내역',lambda *_:setattr(self.manager,'current','mypage'))
         box=ui_scroll(main)
         rows=SESSION_STATE.get('history') or []
         if not rows:
-            ui_text(box,'표시할 정산 내역이 없습니다.')
+            ref_label(box,'표시할 정산 내역이 없어요.',14,align='center',color=REF_MUTED,min_height=70)
+        day=None
         for item in sorted(rows,key=lambda x:str(x.get('date','')),reverse=True):
-            ui_text(box,str(item.get('date') or '날짜 없음')[:10],13,True)
-            panel=Card(size_hint_y=None,height=dp(90))
-            ui_text(panel,f"정산 금액   {int(item.get('total') or 0):,}원",18,True)
-            ui_text(panel,f"영수증 {item.get('count',0)}장",13)
-            box.add_widget(panel)
-        ui_action(main,'홈으로',lambda *_:setattr(self.manager,'current','home'))
+            current=str(item.get('date') or '날짜 없음')[:10]
+            if day!=current:
+                ref_label(box,current.replace('-','.'),14,True)
+                day=current
+            ref_button(box,f"정산   ·   {ref_money(item.get('total'))}   ›\n영수증 {item.get('count',0)}장",
+                       lambda *_, entry=item:self.detail(entry),REF_WHITE,REF_INK,height=72,radius=10)
         self.add_widget(main)
 
+    def detail(self, item):
+        self.showing_detail=True
+        self.clear_widgets()
+        main=ref_box(REF_CANVAS,padding=(dp(15),dp(8)))
+        ref_header(main,'정산 상세',lambda *_:self.render())
+        box=ui_scroll(main)
+        hero=ref_panel(box)
+        ref_label(hero,'정산 내역',21,True,align='center',min_height=46)
+        ref_label(hero,str(item.get('date') or '')[:16].replace('T',' '),13,align='center',color=REF_MUTED)
+        ref_label(box,'정산 정보',15,True)
+        card=ref_panel(box)
+        ref_label(card,f"영수증   {item.get('count',0)}장",14)
+        ref_label(card,'정산 금액   '+ref_money(item.get('total')),20,True)
+        self.add_widget(main)
 
 def open_guide(screen):
     screen.manager.get_screen('guide').back_to=screen.name
     screen.manager.current='guide'
 
 
+class LogoSplash(Screen):
+    def on_enter(self):
+        from kivy.uix.image import Image
+        self.clear_widgets()
+        self.add_widget(Image(source=os.path.join(BASE_DIR,'assets','DCW_logo.png'),fit_mode='contain'))
+        Clock.schedule_once(self.finish,1.5)
+
+    def finish(self,*_):
+        if self.manager and self.manager.current==self.name:
+            self.manager.current='landing'
+
+
 class DutchPayApp(App):
     def build(self):
         self.title = "영수증 더치페이"
         sm = ScreenManager(transition=SmoothTransition(duration=0.35))
+        sm.add_widget(LogoSplash(name="logo_splash"))
         sm.add_widget(LandingScreen(name="landing"))
         sm.add_widget(GuideScreen(name="guide"))
         sm.add_widget(HistoryScreen(name="history"))
         sm.add_widget(HomeScreen(name="home"))
         sm.add_widget(LoginScreen(name="login"))
         sm.add_widget(SignupScreen(name="signup"))
+        sm.add_widget(TermsConsentScreen(name="terms"))
         sm.add_widget(MyPageScreen(name="mypage"))
         sm.add_widget(FriendsScreen(name="friends"))
         sm.add_widget(NotificationsScreen(name="notifications"))
@@ -2589,6 +2954,9 @@ class DutchPayApp(App):
         return sm
 
     def handle_back_key(self, window, key, *args):
+        if key == 27 and self.root and self.root.current == 'terms':
+            self.root.get_screen('terms').decline()
+            return True
         if key == 27 and self.root and self.root.current != "landing":
             from kivy.uix.modalview import ModalView
             for child in Window.children:
@@ -2596,8 +2964,15 @@ class DutchPayApp(App):
                     if child.auto_dismiss:
                         child.dismiss()
                     return True
+            current=self.root.current
+            if current=='history' and self.root.get_screen('history').showing_detail:
+                self.root.get_screen('history').render()
+                return True
+            if current=='guide':
+                self.root.get_screen('guide').close()
+                return True
             self.root.transition.direction = "right"
-            self.root.current = "landing"
+            self.root.current = {'signup':'login','history':'mypage','notifications':'mypage','mypage':'home'}.get(current,'landing')
             return True
         return False
 
@@ -2627,7 +3002,7 @@ class DutchPayApp(App):
             try:
                 plyer_notification.notify(
                     title="더치페이 입금 알림",
-                    message=message,
+                    message="입금이 확인됐어요",
                     app_name="더치페이",
                     timeout=5,
                 )

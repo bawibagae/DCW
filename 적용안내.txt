@@ -1,0 +1,3 @@
+main.py와 assets/를 함께 복사하세요. buildozer.spec의 source.include_exts에 png를 포함하세요.
+Android 알림 권한 버튼을 사용하려면 기존 android.permissions 목록에 POST_NOTIFICATIONS를 추가하세요. 이 버튼은 기존 앱 실행 중 알림의 시스템 권한용이며 FCM은 아닙니다.
+Google/카카오 로그인, 종료 상태 FCM 푸시, 약관 이력 서버 저장은 이 패키지에 포함되지 않습니다.

@@ -19,6 +19,7 @@ android.enable_androidx = True
 android.gradle_dependencies = androidx.core:core:1.12.0
 android.extra_manifest_application_xml = android_src/extra_manifest_application.xml
 android.res_xml = android_src/main/res/xml/file_paths.xml
+icon.filename = %(source.dir)s/assets/DCW_logo.png
 
 [buildozer]
 log_level = 2
