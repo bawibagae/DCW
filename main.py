@@ -277,15 +277,15 @@ _Builder.load_string("""
     hint_text_color: 0.36, 0.39, 0.44, 1
 """)
 
-COLOR_BG = (0.7882, 0.902, 0.9373, 1)
-COLOR_SURFACE = (0.9569, 0.9882, 1.0, 1)
-COLOR_SURFACE_BLUE = (0.8549, 0.9373, 0.9529, 1)
-COLOR_PRIMARY = (0.6431, 0.2588, 0.0706, 1)
-COLOR_PRIMARY_DARK = (0.4706, 0.1882, 0.0588, 1)
-COLOR_PRIMARY_LIGHT = (1.0, 0.9412, 0.8863, 1)
-COLOR_TEXT = (0.0627, 0.1804, 0.251, 1)
-COLOR_MUTED = (0.2196, 0.3412, 0.4039, 1)
-COLOR_BORDER = (0.6, 0.7294, 0.7725, 1)
+COLOR_BG = (0.9490196078431372, 0.9647058823529412, 0.984313725490196, 1)
+COLOR_SURFACE = (1.0, 1.0, 1.0, 1)
+COLOR_SURFACE_BLUE = (0.9176470588235294, 0.9529411764705882, 1.0, 1)
+COLOR_PRIMARY = (0.0784313725490196, 0.3803921568627451, 0.8509803921568627, 1)
+COLOR_PRIMARY_DARK = (0.06274509803921569, 0.2901960784313726, 0.6588235294117647, 1)
+COLOR_PRIMARY_LIGHT = (0.9098039215686274, 0.9450980392156862, 1.0, 1)
+COLOR_TEXT = (0.09803921568627451, 0.10588235294117647, 0.12549019607843137, 1)
+COLOR_MUTED = (0.3254901960784314, 0.3686274509803922, 0.4392156862745098, 1)
+COLOR_BORDER = (0.8392156862745098, 0.8784313725490196, 0.9215686274509803, 1)
 COLOR_INPUT_BORDER = (0.4431, 0.5843, 0.6392, 1)
 COLOR_HINT = (0.2784, 0.3922, 0.451, 1)
 COLOR_SUCCESS = (0.0784, 0.4118, 0.3059, 1)
@@ -851,120 +851,67 @@ class SlideText(BoxLayout):
             Animation.cancel_all(w)
 
 
+def studio_heading(kicker, title):
+    band=LandingPanel((.055,.23,.26,1),orientation='vertical',padding=[dp(14),dp(4)],size_hint_y=None,height=dp(52))
+    for text,pt,bold,tint in [(kicker,10,True,(.70,.92,.88,1)),(title,19,True,(1,1,1,1))]:
+        label=make_label(text,pt,bold,color=tint,halign='left',valign='middle')
+        label.bind(size=lambda w,v:setattr(w,'text_size',v)); band.add_widget(label)
+    return band
+
+def ui_action(box, text, handler, primary=False):
+    btn = (make_primary_button if primary else make_button)(text, size_hint_y=None, height=dp(48))
+    btn.bind(on_release=handler)
+    box.add_widget(btn)
+    return btn
+
+
+def ui_scroll(main):
+    scroll = ScrollView(do_scroll_x=False)
+    box = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(10))
+    box.bind(minimum_height=box.setter('height'))
+    scroll.add_widget(box)
+    main.add_widget(scroll)
+    return box
+
+
+def ui_text(box, text, pt=15, bold=False):
+    label = make_label(text, pt, bold, size_hint_y=None, halign='left', valign='middle')
+    label.bind(width=lambda w,v: setattr(w,'text_size',(v,None)))
+    label.bind(texture_size=lambda w,v: setattr(w,'height',max(dp(28),v[1]+dp(10))))
+    box.add_widget(label)
+
+
 class LandingScreen(Screen):
-    """첫 화면: 문구가 아래에서 위로 올라오며 천천히 바뀜 (페이지 번호 없음)"""
-    SLIDES = (
-        ("CAPTURE", "영수증 한 장으로\n정산은 순식간에", "카메라로 찍으면 품목과 금액을 읽어와요.\n애매한 결과는 바로 고칠 수 있어요.",
-         "파스타 × 2       28,000원\n스테이크 × 1     32,000원\n\n합계              60,000원"),
-        ("SPLIT", "복잡한 계산은\n우리에게 맡겨요", "누가 무엇을 먹었는지 고르기만 하세요.\n사람별 금액을 공정하게 나눠요.",
-         "민지              20,000원\n준호              20,000원\n서연              20,000원"),
-        ("SETTLE", "부담 없이 보내고\n깔끔하게 끝내요", "정산 링크 하나로 토스·카카오페이 송금까지.\n입금 현황도 한눈에 확인하세요.",
-         "민지              입금 완료\n준호              입금 완료\n서연              입금 대기"),
-    )
-    HOLD_SECONDS = 3.2    # 문구가 다 올라온 뒤 머무는 시간
-    rise = NumericProperty(0.0)   # 미리보기 카드 위치 (아래 -0.08 → 제자리 0 → 위 0.08)
+    def on_enter(self):
+        self.page = 0
+        self.render()
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.slide_index = 0
-        self._events = []        # 예약된 다음 동작들 (화면을 떠나면 전부 취소)
-        self._active = False
-        self.build_ui()
+    def render(self):
+        self.clear_widgets()
+        main = add_page_layout()
+        data = [('01  /  SCAN','영수증 한 장으로 시작','사진을 올려 메뉴와 금액을 확인해요.','DUTCHPAY / 영수증\n──────────────\n파스타 × 2   28,000원\n샐러드 × 1   12,000원'),('02  /  SPLIT','먹은 양만큼 나누기','메뉴마다 사람과 수량을 골라요.','파스타 2개\n──────────────\n민수 1개   ·   지우 1개'),('03  /  SHARE','정산 링크 보내기','각자 낼 금액을 확인하고 링크를 공유해요.','정산 합계  40,000원\n──────────────\n민수 14,000원\n지우 26,000원')]
+        step,title,body,art = data[self.page]
+        main.add_widget(studio_heading(step,'더치페이'))
+        artbox = Card()
+        artbox.add_widget(make_label(art,19,True))
+        main.add_widget(artbox)
+        ui_text(main,title,23,True)
+        ui_text(main,body)
+        ui_text(main,'   '.join('●' if i==self.page else '○' for i in range(3)),13)
+        ui_action(main,'시작하기' if self.page==2 else '다음', self.advance,True)
+        ui_action(main,'이전' if self.page else '건너뛰기', self.previous if self.page else self.start)
+        self.add_widget(main)
 
-    def build_ui(self):
-        root = LandingPanel(COLOR_BG, orientation="vertical", padding=dp(24), spacing=dp(14))
-        brand = BoxLayout(size_hint_y=None, height=dp(48))
-        brand.add_widget(make_label("dutch[color=4361EE]pay[/color]", 25, True, markup=True,
-                                    color=COLOR_TEXT, size_hint_x=None, width=dp(130), halign="left"))
-        brand.add_widget(Widget())
-        login = make_header_button("로그인", bold=True, width=dp(72))
-        login.bind(on_release=self.open_account)
-        brand.add_widget(login)
-        root.add_widget(brand)
+    def advance(self,*_):
+        if self.page==2:
+            self.start()
+        else:
+            self.page+=1
+            self.render()
 
-        root.add_widget(Widget(size_hint_y=0.15))
-        self.eyebrow = SlideText(13, True, COLOR_PRIMARY)
-        self.title = SlideText(32, True, COLOR_TEXT)
-        self.description = SlideText(15, False, COLOR_MUTED, per_word=False)
-        root.add_widget(self.eyebrow); root.add_widget(self.title); root.add_widget(self.description)
-
-        self.preview = LandingPanel(COLOR_SURFACE_BLUE, orientation="vertical", padding=dp(22))
-        self.preview_label = make_label("", 14, color=COLOR_TEXT, halign="left", valign="middle")
-        self.preview_label.bind(size=lambda obj, value: setattr(obj, "text_size", value))
-        self.preview.add_widget(self.preview_label)
-        self.preview_holder = FloatLayout()
-        self.preview.size_hint = (1, 1); self.preview.pos_hint = {"x": 0, "y": 0}
-        self.preview_holder.add_widget(self.preview)
-        root.add_widget(self.preview_holder)
-
-        self.primary = make_primary_button("영수증 스캔 시작", size_hint_y=None, height=dp(56))
-        self.primary.bind(on_release=self.start)
-        root.add_widget(self.primary)
-        self.add_widget(root)
-        self._fill(0)
-
-    # ---- 슬라이드 내용 채우기 ----
-    def _fill(self, index):
-        self.slide_index = index % len(self.SLIDES)
-        eyebrow, title, desc, preview = self.SLIDES[self.slide_index]
-        self.eyebrow.set_text(eyebrow)
-        self.title.set_text(title)
-        self.description.set_text(desc)
-        self.preview_label.text = preview
-
-    def _later(self, seconds, func):
-        ev = Clock.schedule_once(lambda _dt: func() if self._active else None, seconds)
-        self._events.append(ev)
-
-    def _cancel_all(self):
-        for ev in self._events:
-            ev.cancel()
-        self._events = []
-        for t in (self.eyebrow, self.title, self.description):
-            t.stop()
-        Animation.cancel_all(self.preview)
-        Animation.cancel_all(self, "rise")
-
-    # ---- 등장 / 퇴장 ----
-    def _enter_slide(self, index):
-        self._fill(index)
-        self.preview.opacity = 0; self.rise = -0.08
-        self.eyebrow.reveal(0.0)
-        t = self.title.reveal(0.12, step=0.08, duration=0.8)
-        self.description.reveal(0.45, step=0.12, duration=0.7)
-        anim = Animation(d=0.35) + Animation(opacity=1, d=0.7, t="out_cubic")
-        anim.start(self.preview)
-        self._move_preview(0, 0.35, 0.7, "out_cubic")
-        self._later(max(t, 1.2) + self.HOLD_SECONDS, self._leave_slide)
-
-    def _leave_slide(self):
-        self.eyebrow.hide(0.0)
-        t = self.title.hide(0.05)
-        self.description.hide(0.1, step=0.06)
-        Animation(opacity=0, d=0.45, t="in_cubic").start(self.preview)
-        self._move_preview(0.08, 0, 0.45, "in_cubic")
-        self._later(t + 0.15, lambda: self._enter_slide(self.slide_index + 1))
-
-    def _move_preview(self, target_y, delay, duration, easing):
-        Animation.cancel_all(self, "rise")
-        (Animation(d=delay) + Animation(rise=target_y, d=duration, t=easing)).start(self)
-
-    def on_rise(self, *_):
-        self.preview.pos_hint = {"x": 0, "y": self.rise}
-        self.preview_holder.do_layout()
-
-    # ---- 화면 들어올 때 / 나갈 때 ----
-    def on_enter(self, *_):
-        self._active = True
-        self._cancel_all()
-        self._enter_slide(self.slide_index)
-
-    def on_pre_leave(self, *_):
-        self._active = False
-        self._cancel_all()
-
-    def open_account(self, *_):
-        self.manager.current = "mypage" if SESSION_STATE.get("current_user") else "login"
+    def previous(self,*_):
+        self.page-=1
+        self.render()
 
     def start(self, *_):
         if SESSION_STATE.get("current_user"):
@@ -997,7 +944,7 @@ class HomeScreen(Screen):
         history = SESSION_STATE["history"]
         total = sum(int(item.get("total", 0)) for item in history)
         summary = LandingPanel((.07,.25,.29,1), orientation="vertical", padding=dp(22), spacing=dp(7), size_hint_y=None, height=dp(166))
-        summary.add_widget(make_label("함께 정산한 금액", 14, color=(1,1,1,0.8), size_hint_y=None, height=dp(25)))
+        summary.add_widget(make_label("OVERVIEW   /   함께 정산한 금액", 14, color=(1,1,1,0.8), size_hint_y=None, height=dp(25)))
         summary.add_widget(make_label(f"{total:,}원", 32, True, color=(1,1,1,1), size_hint_y=None, height=dp(48)))
         summary_row = BoxLayout(size_hint_y=None, height=dp(38))
         summary_row.add_widget(make_label(f"정산 {len(history)}건", 14, color=(1,1,1,0.8)))
@@ -1085,21 +1032,16 @@ class LoginScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-        main = BoxLayout(orientation='vertical', padding=dp(30), spacing=dp(16))
-        with main.canvas.before:
-            Color(*COLOR_BG)
-            self._bg = RoundedRectangle(radius=[0])
-        main.bind(pos=lambda obj,v: setattr(self._bg, 'pos', v))
-        main.bind(size=lambda obj,v: setattr(self._bg, 'size', v))
-        
-        main.add_widget(Widget(size_hint_y=0.15))
+        shell = add_page_layout()
+        main = ui_scroll(shell)
+        main.add_widget(studio_heading("DUTCHPAY   /   ACCOUNT", "내 계정"))
 
         title = Label(
             text="DutchPay에\n오신 것을 환영합니다",
             color=COLOR_TEXT,
             font_size=dp(26),
             font_name=FONT_BOLD,
-            halign='left',
+            halign='center',
             valign='bottom',
             size_hint_y=None,
             height=dp(90)
@@ -1124,7 +1066,9 @@ class LoginScreen(Screen):
             height=dp(55),
         )
 
+        ui_text(main,"이메일",13,True)
         main.add_widget(self.email_input)
+        ui_text(main,"비밀번호",13,True)
         main.add_widget(self.pw_input)
         
         main.add_widget(Widget(size_hint_y=None, height=dp(10)))
@@ -1151,7 +1095,7 @@ class LoginScreen(Screen):
         main.add_widget(signup)
         
         main.add_widget(Widget(size_hint_y=0.3))
-        self.add_widget(main)
+        self.add_widget(shell)
 
     def do_login(self, btn_instance, *args):
         email = self.email_input.text.strip()
@@ -1181,21 +1125,16 @@ class SignupScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-        main = BoxLayout(orientation='vertical', padding=dp(30), spacing=dp(16))
-        with main.canvas.before:
-            Color(*COLOR_BG)
-            self._bg = RoundedRectangle(radius=[0])
-        main.bind(pos=lambda obj,v: setattr(self._bg, 'pos', v))
-        main.bind(size=lambda obj,v: setattr(self._bg, 'size', v))
-        
-        main.add_widget(Widget(size_hint_y=0.1))
+        shell = add_page_layout()
+        main = ui_scroll(shell)
+        main.add_widget(studio_heading("DUTCHPAY   /   ACCOUNT", "내 계정"))
 
         title = Label(
             text="회원가입",
             color=COLOR_TEXT,
             font_size=dp(26),
             font_name=FONT_BOLD,
-            halign='left',
+            halign='center',
             valign='bottom',
             size_hint_y=None,
             height=dp(60)
@@ -1209,8 +1148,11 @@ class SignupScreen(Screen):
         self.email_input = make_text_input(hint_text="이메일", input_type='mail', multiline=False, size_hint_y=None, height=dp(55))
         self.pw_input = make_text_input(hint_text="비밀번호 (6자 이상)", password=True, multiline=False, size_hint_y=None, height=dp(55))
         
+        ui_text(main,"이름",13,True)
         main.add_widget(self.name_input)
+        ui_text(main,"이메일",13,True)
         main.add_widget(self.email_input)
+        ui_text(main,"비밀번호",13,True)
         main.add_widget(self.pw_input)
         
         main.add_widget(Widget(size_hint_y=None, height=dp(10)))
@@ -1236,7 +1178,7 @@ class SignupScreen(Screen):
         cancel.bind(on_press=lambda *_: setattr(self.manager, "current", "login"))
         main.add_widget(cancel)
         main.add_widget(Widget(size_hint_y=0.25))
-        self.add_widget(main)
+        self.add_widget(shell)
 
     def do_signup(self, btn_instance, *args):
         name = self.name_input.text.strip()
@@ -1273,7 +1215,7 @@ class FriendsScreen(Screen):
         self.clear_widgets()
         main = add_page_layout()
         main.add_widget(add_logo_header(self))
-        main.add_widget(make_label("친구 관리", 24, True, size_hint_y=None, height=dp(48)))
+        main.add_widget(studio_heading("PEOPLE", "친구 관리"))
 
         add_row = BoxLayout(size_hint_y=None, height=dp(55), spacing=dp(10))
         self.friend_input = make_text_input(hint_text="친구 이메일 또는 이름", input_type='mail', multiline=False)
@@ -1346,7 +1288,7 @@ class MyPageScreen(Screen):
             self.manager.current = "login"
             return
 
-        main.add_widget(make_label("내 정보", 24, True, size_hint_y=None, height=dp(48)))
+        main.add_widget(studio_heading("PROFILE", "내 정보"))
 
         card = Card(size_hint_y=None, height=dp(110))
         card.add_widget(make_label(f"이름: {user['name']}", 18, True, size_hint_y=None, height=dp(38)))
@@ -1362,6 +1304,8 @@ class MyPageScreen(Screen):
         notifications = make_button("알림 보기", size_hint_y=None, height=dp(55))
         notifications.bind(on_press=lambda *_: setattr(self.manager, "current", "notifications"))
         main.add_widget(notifications)
+        ui_action(main,"정산 내역",lambda *_:setattr(self.manager,"current","history"))
+        ui_action(main,"정산 튜토리얼",lambda *_:open_guide(self))
         
         main.add_widget(Widget(size_hint_y=None, height=dp(10)))
 
@@ -1390,7 +1334,7 @@ class NotificationsScreen(Screen):
         self.clear_widgets()
         main = add_page_layout()
         main.add_widget(add_logo_header(self))
-        main.add_widget(make_label("알림", 24, True, size_hint_y=None, height=dp(48)))
+        main.add_widget(studio_heading("INBOX", "알림"))
 
         scroll = ScrollView()
         self.box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12))
@@ -1413,7 +1357,7 @@ class NotificationsScreen(Screen):
 
         for n in notifications:
             title = f"● {n['title']}" if not n.get("read") else n["title"]
-            card = Card(size_hint_y=None, height=dp(100))
+            card = Card(size_hint_y=None, height=dp(118))
             card.add_widget(make_label(title, 17, True, size_hint_y=None, height=dp(30)))
             card.add_widget(make_label(n["message"], 14, color=COLOR_MUTED, size_hint_y=None, height=dp(34)))
             card.add_widget(make_label(n["created_at"][:16].replace("T", " "),
@@ -1646,7 +1590,8 @@ class CameraScreen(Screen):
         self.clear_widgets()
         main = add_page_layout()
         main.add_widget(add_logo_header(self))
-        main.add_widget(make_label("영수증 추가", 24, True, size_hint_y=None, height=dp(48)))
+        main.add_widget(studio_heading("01   /   CAPTURE", "영수증 추가"))
+        ui_action(main,"촬영·배분 방법",lambda *_:open_guide(self))
 
         count = len(SESSION_STATE.get("receipts", []))
         self.status = make_label(
@@ -1723,6 +1668,23 @@ class CameraScreen(Screen):
         self.build_ui()
 
     def open_camera(self, *_):
+        guide = BoxLayout(orientation='vertical', padding=dp(18), spacing=dp(8))
+        dlg = Popup(title='카메라 사용 안내', title_font=FONT_BOLD, content=guide, size_hint=(.92,.65))
+        body = ui_scroll(guide)
+        ui_text(body,'01  사용 목적',17,True)
+        ui_text(body,'카메라는 정산할 영수증을 촬영하는 데 사용합니다.')
+        ui_text(body,'02  사진 처리',17,True)
+        ui_text(body,'촬영한 영수증은 메뉴와 금액을 인식하기 위해 서버에 전송됩니다. 필요 없는 개인정보는 촬영 전에 가려 주세요.')
+        ui_text(body,'03  권한 선택',17,True)
+        ui_text(body,'카메라 권한은 기기에서 직접 선택할 수 있습니다. 촬영하지 않고 갤러리 사진을 선택할 수도 있습니다.')
+        def proceed(*_):
+            dlg.dismiss()
+            self.open_camera_preview()
+        ui_action(guide,'확인하고 계속',proceed,True)
+        ui_action(guide,'취소',lambda *_:dlg.dismiss())
+        dlg.open()
+
+    def open_camera_preview(self):
         content_holder = BoxLayout(orientation="vertical")
         popup = Popup(title="카메라 촬영", title_font=FONT_BOLD, title_color=COLOR_TEXT, title_align='center', background="", background_color=(1,1,1,1), overlay_color=(0,0,0,0.45), separator_color=(0,0,0,0), content=content_holder, size_hint=(0.95, 0.7))
         with popup.canvas.before:
@@ -2080,7 +2042,7 @@ class SettleScreen(Screen):
         body_scroll.add_widget(main)
         outer.add_widget(body_scroll)
         main.add_widget(add_logo_header(self))
-        main.add_widget(make_label("정산 설정", 24, True, size_hint_y=None, height=dp(48)))
+        main.add_widget(studio_heading("02   /   SPLIT", "정산 설정"))
 
         if not self.current_receipts:
             main.add_widget(make_label(
@@ -2535,6 +2497,8 @@ def load_history_from_server():
         root = App.get_running_app().root
         if root.current == "home":
             root.get_screen("home").on_enter()
+        elif root.current == "history":
+            root.get_screen("history").render()
 
     async_api("GET", "/api/settlements?mine=1", None, success, lambda _err: None)
 
@@ -2548,11 +2512,71 @@ class SmoothTransition(FadeTransition):
     direction = StringProperty("left")
 
 
+class GuideScreen(Screen):
+    def on_enter(self):
+        self.page=0
+        self.render()
+
+    def render(self):
+        self.clear_widgets()
+        main=add_page_layout()
+        main.add_widget(studio_heading(f'{self.page+1} / 4','정산 튜토리얼'))
+        pages=[('영수증 추가','촬영하거나 저장된 사진을 선택하세요.'),('메뉴 확인','인식된 메뉴 이름, 수량, 금액을 확인하세요.'),('사람별 배분','각 메뉴를 먹은 사람과 수량을 선택하세요.'),('링크 공유','배분을 마친 뒤 정산 링크를 복사하세요.')]
+        title,text=pages[self.page]
+        panel=Card()
+        panel.add_widget(make_label(f'{self.page+1:02}',54,True,color=COLOR_PRIMARY))
+        main.add_widget(panel)
+        ui_text(main,title,23,True)
+        ui_text(main,text)
+        row=BoxLayout(size_hint_y=None,height=dp(48),spacing=dp(8))
+        ui_action(row,'이전' if self.page else '닫기',lambda *_:self.move(-1))
+        ui_action(row,'완료' if self.page==3 else '다음',lambda *_:self.move(1),True)
+        main.add_widget(row)
+        self.add_widget(main)
+
+    def move(self,delta):
+        if 0<=self.page+delta<4:
+            self.page+=delta
+            self.render()
+        else:
+            self.manager.current=getattr(self,'back_to','home')
+
+
+class HistoryScreen(Screen):
+    def on_enter(self):
+        self.render()
+        load_history_from_server()
+
+    def render(self):
+        self.clear_widgets()
+        main=add_page_layout()
+        main.add_widget(studio_heading('HISTORY','정산 내역'))
+        box=ui_scroll(main)
+        rows=SESSION_STATE.get('history') or []
+        if not rows:
+            ui_text(box,'표시할 정산 내역이 없습니다.')
+        for item in sorted(rows,key=lambda x:str(x.get('date','')),reverse=True):
+            ui_text(box,str(item.get('date') or '날짜 없음')[:10],13,True)
+            panel=Card(size_hint_y=None,height=dp(90))
+            ui_text(panel,f"정산 금액   {int(item.get('total') or 0):,}원",18,True)
+            ui_text(panel,f"영수증 {item.get('count',0)}장",13)
+            box.add_widget(panel)
+        ui_action(main,'홈으로',lambda *_:setattr(self.manager,'current','home'))
+        self.add_widget(main)
+
+
+def open_guide(screen):
+    screen.manager.get_screen('guide').back_to=screen.name
+    screen.manager.current='guide'
+
+
 class DutchPayApp(App):
     def build(self):
         self.title = "영수증 더치페이"
         sm = ScreenManager(transition=SmoothTransition(duration=0.35))
         sm.add_widget(LandingScreen(name="landing"))
+        sm.add_widget(GuideScreen(name="guide"))
+        sm.add_widget(HistoryScreen(name="history"))
         sm.add_widget(HomeScreen(name="home"))
         sm.add_widget(LoginScreen(name="login"))
         sm.add_widget(SignupScreen(name="signup"))
