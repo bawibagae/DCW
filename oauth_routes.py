@@ -1,0 +1,169 @@
+"""Browser OAuth for the Android app. Only the app may redeem a login."""
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from flask import jsonify, redirect, request
+from oauth_config import get_callback_uri
+
+PROVIDERS = {
+    'google': ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token', 'https://openidconnect.googleapis.com/v1/userinfo'),
+    'kakao': ('KAKAO_REST_API_KEY', 'KAKAO_CLIENT_SECRET', 'https://kauth.kakao.com/oauth/authorize', 'https://kauth.kakao.com/oauth/token', 'https://kapi.kakao.com/v2/user/me'),
+}
+SAFE = re.compile(r'[0-9a-f]{64}')
+
+def digest(value):
+    return hashlib.sha256(value.encode('ascii')).hexdigest()
+
+def settings(provider):
+    id_key, secret_key, auth, token, info = PROVIDERS[provider]
+    client, secret = os.getenv(id_key, '').strip(), os.getenv(secret_key, '').strip()
+    if not client or (provider == 'google' and not secret):
+        raise ValueError('Provider unavailable')
+    return client, secret, get_callback_uri(provider), auth, token, info
+
+def remote(url, form=None, bearer=None):
+    headers = {'Accept': 'application/json'}
+    if bearer:
+        headers['Authorization'] = 'Bearer ' + bearer
+    with urlopen(Request(url, data=urlencode(form).encode() if form else None, headers=headers), timeout=10) as resp:
+        return json.loads(resp.read(262144))
+
+def register_oauth(app, db):
+    @app.after_request
+    def oauth_headers(response):
+        if request.path.startswith('/api/auth/') and any(x in request.path for x in ('/google/', '/kakao/')):
+            response.headers['Cache-Control'] = 'no-store'
+            response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
+
+    @app.post('/api/auth/<provider>/prepare')
+    def oauth_prepare(provider):
+        if provider not in PROVIDERS:
+            return jsonify(error='지원하지 않는 로그인입니다.'), 404
+        try:
+            _, _, uri, *_ = settings(provider)
+        except ValueError:
+            return jsonify(error='아직 서버에 로그인 설정이 완료되지 않았습니다.'), 503
+        body = request.get_json(silent=True)
+        proof = body.get('challenge') if isinstance(body, dict) else None
+        if not isinstance(proof, str) or not SAFE.fullmatch(proof):
+            return jsonify(error='잘못된 요청입니다.'), 400
+        conn = db()
+        uid = 'BIGINT UNSIGNED' if conn.engine == 'mysql' else 'INTEGER'
+        conn.execute('CREATE TABLE IF NOT EXISTS oauth_pending (state VARCHAR(64) PRIMARY KEY, provider VARCHAR(10) NOT NULL, proof VARCHAR(64) NOT NULL, browser VARCHAR(64), expires BIGINT NOT NULL, status VARCHAR(16) NOT NULL, user_id '+uid+')')
+        conn.execute('CREATE TABLE IF NOT EXISTS oauth_identities (provider VARCHAR(10) NOT NULL, subject_hash VARCHAR(64) NOT NULL, user_id '+uid+' NOT NULL, PRIMARY KEY (provider,subject_hash), FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)')
+        now = int(time.time())
+        conn.execute('DELETE FROM oauth_pending WHERE expires <= ?', (now,))
+        state = secrets.token_hex(32)
+        conn.execute('INSERT INTO oauth_pending (state,provider,proof,expires,status) VALUES (?,?,?,?,?)', (state,provider,proof,now+300,'new'))
+        conn.commit()
+        return jsonify(state=state, url=uri.rsplit('/',1)[0]+'/authorize?'+urlencode({'state':state}))
+
+    @app.get('/api/auth/<provider>/authorize')
+    def oauth_authorize(provider):
+        state = request.args.get('state','')
+        if provider not in PROVIDERS or not SAFE.fullmatch(state):
+            return '잘못된 로그인 요청입니다.', 400
+        try:
+            client, _, uri, auth, *_ = settings(provider)
+        except ValueError:
+            return '로그인 설정을 확인하세요.', 503
+        browser = secrets.token_hex(32)
+        conn = db()
+        changed = conn.execute("UPDATE oauth_pending SET browser=?,status='waiting' WHERE state=? AND provider=? AND expires>? AND status='new'", (digest(browser),state,provider,int(time.time()))).rowcount
+        conn.commit()
+        if changed != 1:
+            return '앱에서 새로 시작해 주세요.', 400
+        form = dict(client_id=client, redirect_uri=uri, response_type='code', state=state)
+        if provider == 'google':
+            form.update(scope='openid email profile', prompt='select_account')
+        response = redirect(auth+'?'+urlencode(form))
+        response.set_cookie('dcw_oauth_'+state, browser, max_age=300, secure=True, httponly=True, samesite='Lax', path=uri.split('/api/',1)[0].split('/',3)[-1] if False else '/api/auth/'+provider+'/callback')
+        return response
+
+    @app.get('/api/auth/<provider>/callback')
+    def oauth_callback(provider):
+        state = request.args.get('state','')
+        browser = request.cookies.get('dcw_oauth_'+state,'') if SAFE.fullmatch(state) else ''
+        if provider not in PROVIDERS or not SAFE.fullmatch(browser):
+            return '앱에서 같은 브라우저로 다시 시작해 주세요.', 400
+        conn = db()
+        claimed = conn.execute("UPDATE oauth_pending SET status='working' WHERE state=? AND provider=? AND browser=? AND expires>? AND status='waiting'", (state,provider,digest(browser),int(time.time()))).rowcount
+        conn.commit()
+        if claimed != 1:
+            return '로그인 요청이 만료됐습니다.', 400
+        failure = 'failed'
+        try:
+            code = request.args.get('code','')
+            if not code or request.args.get('error'):
+                raise ValueError('Authorization declined')
+            client, secret, uri, _, token_url, info_url = settings(provider)
+            form = dict(grant_type='authorization_code', client_id=client, redirect_uri=uri, code=code)
+            if secret:
+                form['client_secret'] = secret
+            access = remote(token_url, form)['access_token']
+            profile = remote(info_url, bearer=access)
+            subject = profile.get('sub') if provider == 'google' else profile.get('id')
+            if not isinstance(subject, (str,int)) or not subject:
+                raise ValueError('Missing account identifier')
+            sub_hash = hashlib.sha256(str(subject).encode()).hexdigest()
+            name = (str(profile.get('name') or 'Google 사용자') if provider == 'google' else '카카오 사용자')[:100]
+            email = profile.get('email') if provider == 'google' and profile.get('email_verified') is True else None
+            if not isinstance(email,str) or not re.fullmatch(r'[^\s@]{1,100}@[^\s@]{1,150}',email):
+                email = provider+'-'+sub_hash+'@social.invalid'
+            now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            conn.execute('BEGIN IMMEDIATE')
+            identity = conn.execute('SELECT user_id FROM oauth_identities WHERE provider=? AND subject_hash=?',(provider,sub_hash)).fetchone()
+            if identity:
+                uid = identity['user_id']
+            else:
+                if conn.execute('SELECT id FROM users WHERE email=?',(email,)).fetchone():
+                    failure = 'existing'
+                    raise ValueError('No implicit account linking')
+                uid = conn.execute('INSERT INTO users (name,email,password_hash,created_at) VALUES (?,?,?,?)',(name,email,'!social-login-only',now)).lastrowid
+                conn.execute('INSERT INTO oauth_identities (provider,subject_hash,user_id) VALUES (?,?,?)',(provider,sub_hash,uid))
+            conn.execute("UPDATE oauth_pending SET status='ready',user_id=? WHERE state=? AND status='working'",(uid,state))
+            conn.commit()
+            message = '인증이 끝났습니다. DCW 앱으로 돌아가세요.'
+        except Exception:
+            conn.rollback()
+            conn.execute("UPDATE oauth_pending SET status=? WHERE state=? AND status='working'",(failure,state))
+            conn.commit()
+            message = '로그인을 완료하지 못했습니다. DCW 앱에서 확인해 주세요.'
+        return message
+
+    @app.post('/api/auth/<provider>/exchange')
+    def oauth_exchange(provider):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload,dict) or provider not in PROVIDERS:
+            return jsonify(error='잘못된 요청입니다.'), 400
+        state, verifier = payload.get('state'), payload.get('verifier')
+        if not all(isinstance(x,str) and SAFE.fullmatch(x) for x in (state,verifier)):
+            return jsonify(error='잘못된 요청입니다.'), 400
+        conn = db()
+        row = conn.execute('SELECT proof,status,user_id FROM oauth_pending WHERE state=? AND provider=? AND expires>?',(state,provider,int(time.time()))).fetchone()
+        if not row or not hmac.compare_digest(row['proof'],digest(verifier)):
+            return jsonify(error='로그인 요청이 만료됐습니다.'), 400
+        if row['status'] in ('new','waiting','working'):
+            return jsonify(status='pending')
+        if row['status'] != 'ready':
+            return jsonify(error='이 이메일로 가입한 계정이 있습니다. 기존 방식으로 로그인해 주세요.' if row['status']=='existing' else '소셜 로그인이 취소됐거나 실패했습니다.'), 400
+        used = conn.execute("DELETE FROM oauth_pending WHERE state=? AND status='ready' AND expires>?",(state,int(time.time()))).rowcount
+        if used != 1:
+            conn.rollback()
+            return jsonify(error='이미 사용했거나 만료된 요청입니다.'), 400
+        user = conn.execute('SELECT id,name,email FROM users WHERE id=?',(row['user_id'],)).fetchone()
+        if not user:
+            conn.rollback()
+            return jsonify(error='계정을 사용할 수 없습니다.'), 400
+        token = secrets.token_urlsafe(32)
+        conn.execute('INSERT INTO sessions (token,user_id,created_at) VALUES (?,?,?)',(token,user['id'],datetime.datetime.now(datetime.timezone.utc).isoformat()))
+        conn.commit()
+        return jsonify(token=token,user=dict(user))
