@@ -982,7 +982,7 @@ class LandingScreen(Screen):
                     ('먹은 양만큼 나눠요','메뉴마다 각자 먹은 수량을 골라요.'),
                     ('정산 링크를 보내요','각자 낼 금액을 확인하고 링크를 공유해요.'))[self.page]
         shell=ref_box()
-        hero=ref_box(get_color_from_hex('#F7F7F7'),padding=(dp(16),dp(12)))
+        hero=ref_box(REF_WHITE,padding=(dp(22),dp(14)))
         hero.add_widget(Image(source=os.path.join(BASE_DIR,'assets',f'onboarding_{self.page+1}.png'),fit_mode='contain'))
         shell.add_widget(hero)
         lower=ref_box(padding=(dp(18),dp(9),dp(18),dp(22)),spacing=dp(7),size_hint_y=None)
@@ -996,11 +996,14 @@ class LandingScreen(Screen):
         self.add_widget(shell)
 
     def advance(self,*_):
+        if not self.manager or self.manager.current != self.name:
+            return False
         if self.page >= 2:
+            self.start()
             return False
         self.page += 1
         self.render()
-        return self.page < 2
+        return True
 
     def on_pre_leave(self,*_):
         event = getattr(self,'_slide_timer',None)
@@ -1118,6 +1121,27 @@ def auth_submit(screen, button, path, payload, success):
     async_api("POST",path,payload,ok,fail,auth=False)
 
 
+def social_provider_button(box, vendor, title, tone, callback):
+    from kivy.core.image import Image as CoreImage
+    button = ref_button(box, '', callback, tone, REF_INK, height=52)
+    caption = make_label(title, 14, True, color=REF_INK, size_hint=(None, None))
+    button.add_widget(caption)
+    button.provider_icon = CoreImage(os.path.join(BASE_DIR, 'assets', vendor + '_icon.png'))
+    with button.canvas.after:
+        Color(1, 1, 1, 1)
+        icon = Rectangle(texture=button.provider_icon.texture, size=(dp(23), dp(23)))
+    def place(*_):
+        width=max(dp(20), caption.texture_size[0])
+        x=button.center_x-(dp(31)+width)/2
+        icon.pos=(x,button.center_y-dp(11.5))
+        caption.size=(width,button.height)
+        caption.pos=(x+dp(31),button.y)
+    caption.bind(texture_size=place)
+    button.bind(pos=place,size=place)
+    place()
+    return button
+
+
 class LoginScreen(Screen):
     def on_enter(self):
         async_api("GET","/api/health",None,lambda data:None,lambda err:None,auth=False)
@@ -1137,27 +1161,23 @@ class LoginScreen(Screen):
         ref_gap(main,12)
         self.email_input=ref_field(main,'이메일','이메일을 입력하세요',input_type='mail')
         self.pw_input=ref_field(main,'비밀번호','비밀번호를 입력하세요',password=True)
-        self.pw_input.bind(on_text_validate=lambda *_:self.do_login(login))
+        self.pw_input.bind(on_text_validate=lambda *_:self.do_login(self.login_button))
         ref_gap(main,8)
-        login=ref_button(main,'로그인',self.do_login)
+        self.login_button=ref_button(main,'로그인',self.do_login)
         ref_label(main,'아직 계정이 없나요?',12,align='center',color=REF_MUTED)
         ref_button(main,'회원가입',lambda *_:setattr(self.manager,'current','signup'),
                    get_color_from_hex('#F3F3F3'),REF_INK)
         ref_gap(main,3)
+        self.social_buttons = {}
         for vendor,title,tone in (('kakao','카카오',get_color_from_hex('#FEE500')),('google','구글',get_color_from_hex('#F4F4F4'))):
-            btn=ref_button(main,'     '+title,lambda _,provider=vendor:self.social_login(provider),tone,REF_INK)
-            icon=Image(source=os.path.join(BASE_DIR,'assets',vendor+'_icon.png'),size_hint=(None,None),size=(dp(19),dp(19)))
-            btn.add_widget(icon)
-            def place(w,_,pic=icon):
-                pic.center=(w.center_x-dp(20),w.center_y)
-            btn.bind(size=place,pos=place)
-            place(btn,None)
+            self.social_buttons[vendor] = social_provider_button(main,vendor,title,tone,
+                lambda _,provider=vendor:self.social_login(provider))
         self.social_status=ref_label(main,'',12,align='center',color=REF_MUTED,min_height=0)
         cancel=ref_button(main,'소셜 로그인 취소',lambda *_:self.cancel_social(),REF_WHITE,REF_MUTED,height=38)
         def status_changed(_,text):
             cancel.height=dp(38 if text else 0)
-            cancel.opacity=1 if text else 0
             cancel.disabled=not bool(text)
+            cancel.opacity=1 if text else 0
         self.social_status.bind(text=status_changed)
         status_changed(self.social_status,'')
         self.add_widget(shell)
@@ -1170,15 +1190,22 @@ class LoginScreen(Screen):
         if job:
             job.set()
         self._social = None
+        for button in self.social_buttons.values():
+            button.disabled = False
+        self.login_button.disabled = bool(getattr(self, '_auth_busy', False))
         self.social_status.text = ''
 
     def social_login(self, vendor):
         import hashlib
         import secrets
-        self.cancel_social()
+        if vendor not in self.social_buttons or getattr(self, '_social', None) or getattr(self, '_auth_busy', False):
+            return
         job = self._social = threading.Event()
         key = secrets.token_hex(32)
-        self.social_status.text = '브라우저에서 계정을 선택해 주세요.'
+        for button in self.social_buttons.values():
+            button.disabled = True
+        self.login_button.disabled = True
+        self.social_status.text = '서버에서 로그인 준비 중이에요. 다시 누르지 않아도 돼요.'
 
         def finish(data=None, error=None):
             if self._social is not job or self.manager.current != self.name:
@@ -1192,44 +1219,70 @@ class LoginScreen(Screen):
         def open_browser(url):
             if job.is_set():
                 return
+            self.social_status.text = '브라우저에서 인증한 뒤 DCW로 돌아와 주세요.'
             try:
                 if platform == 'android':
+                    from android.runnable import run_on_ui_thread
                     from jnius import autoclass
-                    activity = autoclass('org.kivy.android.PythonActivity').mActivity
-                    Intent = autoclass('android.content.Intent')
-                    Uri = autoclass('android.net.Uri')
-                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    @run_on_ui_thread
+                    def launch():
+                        if job.is_set():
+                            return
+                        try:
+                            activity = autoclass('org.kivy.android.PythonActivity').mActivity
+                            Intent = autoclass('android.content.Intent')
+                            Uri = autoclass('android.net.Uri')
+                            intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            intent.addCategory(Intent.CATEGORY_BROWSABLE)
+                            activity.startActivity(intent)
+                        except Exception:
+                            Clock.schedule_once(lambda dt: finish(error='로그인 브라우저를 열 수 없어요. 기본 브라우저를 확인해 주세요.'), 0)
+                    launch()
                 else:
                     import webbrowser
                     if not webbrowser.open(url):
-                        raise RuntimeError()
+                        finish(error='로그인 브라우저를 열 수 없어요.')
             except Exception:
-                finish(error='로그인 브라우저를 열 수 없습니다.')
+                finish(error='로그인 브라우저를 열 수 없어요.')
 
         def post(endpoint, payload):
             if urllib.parse.urlsplit(API_BASE_URL).scheme != 'https':
                 raise ValueError('소셜 로그인은 HTTPS 서버에서만 사용할 수 있습니다.')
             response = requests.post(API_BASE_URL + '/api/auth/' + vendor + '/' + endpoint,
-                                     json=payload, verify=certifi.where(), timeout=(8,20), allow_redirects=False)
+                                     json=payload, verify=certifi.where(),
+                                     timeout=(10, 55 if endpoint == 'prepare' else 15), allow_redirects=False)
             if response.status_code == 404:
-                raise ValueError('서버에 소셜 로그인 경로가 아직 배포되지 않았습니다.')
+                raise ValueError('소셜 로그인 주소를 서버에서 찾지 못했어요 (HTTP 404). Render의 최신 배포와 시작 명령을 확인해 주세요.')
+            try:
+                data = response.json()
+            except ValueError:
+                raise ValueError(f'로그인 서버가 올바른 응답을 보내지 않았어요 (HTTP {response.status_code}).') from None
+            if not isinstance(data, dict):
+                raise ValueError('로그인 서버 응답 형식이 올바르지 않아요.')
             if not response.ok:
-                raise ValueError(response.json().get('error', '서버 요청에 실패했습니다.'))
-            return response.json()
+                raise ValueError(str(data.get('error') or '서버 요청이 실패했어요.') + f' (HTTP {response.status_code})')
+            return data
 
         def worker():
             try:
                 prepared = post('prepare', {'challenge': hashlib.sha256(key.encode()).hexdigest()})
-                state, url = prepared['state'], prepared['url']
-                if not re.fullmatch('[a-f0-9]{64}', state) or url != API_BASE_URL + '/api/auth/' + vendor + '/authorize?state=' + state:
+                state, url = prepared.get('state'), prepared.get('url')
+                if not isinstance(state,str) or not re.fullmatch('[a-f0-9]{64}', state) or url != API_BASE_URL + '/api/auth/' + vendor + '/authorize?state=' + state:
                     raise ValueError('서버 로그인 주소가 앱 설정과 일치하지 않습니다.')
                 Clock.schedule_once(lambda dt: open_browser(url), 0)
                 end = time.monotonic() + 295
                 while not job.wait(2.5) and time.monotonic() < end:
-                    data = post('exchange', {'state': state, 'verifier': key})
-                    if data.get('status') != 'pending':
-                        Clock.schedule_once(lambda dt: finish(data=data), 0)
-                        return
+                    try:
+                        data = post('exchange', {'state': state, 'verifier': key})
+                    except (requests.Timeout, requests.ConnectionError):
+                        # A brief disconnect while Android hands off to the browser is recoverable.
+                        continue
+                    if data.get('status') == 'pending':
+                        continue
+                    if not data.get('token') or not isinstance(data.get('user'), dict):
+                        raise ValueError('로그인 결과를 확인하지 못했어요. 브라우저의 인증 결과를 확인해 주세요.')
+                    Clock.schedule_once(lambda dt: finish(data=data), 0)
+                    return
                 if not job.is_set():
                     Clock.schedule_once(lambda dt: finish(error='로그인 시간이 만료됐습니다.'), 0)
             except Exception as exc:
@@ -1239,6 +1292,8 @@ class LoginScreen(Screen):
         threading.Thread(target=worker, daemon=True).start()
 
     def do_login(self, btn_instance, *args):
+        if getattr(self, '_social', None):
+            return
         email = self.email_input.text.strip()
         pw = self.pw_input.text.strip()
         if not email or not pw:
@@ -1290,9 +1345,22 @@ class TermsConsentScreen(Screen):
         def worker():
             try:
                 result = api_request(method, '/api/terms/current', payload,
-                                     token=pending['token'], timeout=20)
-            except Exception:
-                Clock.schedule_once(lambda dt: deliver(fail, '약관을 확인하거나 저장하지 못했어요. 다시 불러와 주세요.'), 0)
+                                     token=pending['token'], timeout=45)
+            except Exception as exc:
+                error = str(exc)
+                status = re.search(r'HTTP (\d{3})', error)
+                code = int(status[1]) if status else 0
+                if code == 404:
+                    message = '약관 주소를 서버에서 찾지 못했어요 (HTTP 404). Render의 최신 배포와 시작 명령을 확인해 주세요.'
+                elif code in (401, 403):
+                    message = '로그인 정보를 서버에서 확인하지 못했어요. 로그아웃 후 다시 로그인해 주세요.'
+                elif code == 409:
+                    message = '약관이 변경됐어요. 다시 불러와 확인해 주세요.'
+                elif code:
+                    message = f'약관 서버 요청이 실패했어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.'
+                else:
+                    message = '약관 서버에 연결하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
+                Clock.schedule_once(lambda dt: deliver(fail, message), 0)
             else:
                 Clock.schedule_once(lambda dt: deliver(ok, result), 0)
         threading.Thread(target=worker, daemon=True).start()
@@ -2976,7 +3044,13 @@ class DutchPayApp(App):
             return True
         return False
 
+    def on_pause(self):
+        # Keep the Kivy app and pending OAuth attempt alive during the browser handoff.
+        return True
+
     def on_stop(self):
+        if self.root:
+            self.root.get_screen('login').cancel_social()
         Window.unbind(on_keyboard=self.handle_back_key)
         event = getattr(self, "_notification_event", None)
         if event is not None:
