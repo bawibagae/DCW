@@ -262,7 +262,7 @@ class SoftButton(Button):
         self.bind(pos=self._draw, size=self._draw, state=self._draw, disabled=self._draw)
         self._draw()
     def _draw(self, *_):
-        down = self.state == 'down' and not self.disabled
+        down = (self.state == 'down' or getattr(self, 'pressed_hold', False)) and not self.disabled
         inset = dp(1.5) if down else 0
         x,y=self.x+inset,self.y+inset
         w,h=max(0,self.width-2*inset),max(0,self.height-2*inset)
@@ -828,7 +828,8 @@ class LoginScreen(Screen):
             job.set()
         self._social = None
         for button in self.social_buttons.values():
-            button.disabled = False
+            button.pressed_hold = False
+            button._draw()
         self.login_button.disabled = bool(getattr(self, '_auth_busy', False))
         self.social_status.text = ''
 
@@ -839,8 +840,9 @@ class LoginScreen(Screen):
             return
         job = self._social = threading.Event()
         key = secrets.token_hex(32)
-        for button in self.social_buttons.values():
-            button.disabled = True
+        for provider, button in self.social_buttons.items():
+            button.pressed_hold = provider == vendor
+            button._draw()
         self.login_button.disabled = True
         self.social_status.text = '서버에서 로그인 준비 중이에요. 다시 누르지 않아도 돼요.'
 
@@ -882,10 +884,11 @@ class LoginScreen(Screen):
             except Exception:
                 finish(error='로그인 브라우저를 열 수 없어요.')
 
+        session = requests.Session()
         def post(endpoint, payload):
             if urllib.parse.urlsplit(API_BASE_URL).scheme != 'https':
                 raise ValueError('소셜 로그인은 HTTPS 서버에서만 사용할 수 있습니다.')
-            response = requests.post(API_BASE_URL + '/api/auth/' + vendor + '/' + endpoint,
+            response = session.post(API_BASE_URL + '/api/auth/' + vendor + '/' + endpoint,
                                      json=payload, verify=certifi.where(),
                                      timeout=(10, 55 if endpoint == 'prepare' else 15), allow_redirects=False)
             if response.status_code == 404:
@@ -908,7 +911,7 @@ class LoginScreen(Screen):
                     raise ValueError('서버 로그인 주소가 앱 설정과 일치하지 않습니다.')
                 Clock.schedule_once(lambda dt: open_browser(url), 0)
                 end = time.monotonic() + 295
-                while not job.wait(2.5) and time.monotonic() < end:
+                while not job.wait(1.0 if time.monotonic() < end - 275 else 2.5) and time.monotonic() < end:
                     try:
                         data = post('exchange', {'state': state, 'verifier': key})
                     except (requests.Timeout, requests.ConnectionError):
@@ -925,6 +928,8 @@ class LoginScreen(Screen):
             except Exception as exc:
                 msg = str(exc) if type(exc) is ValueError else '서버 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.'
                 Clock.schedule_once(lambda dt, message=msg: finish(error=message), 0)
+            finally:
+                session.close()
 
         threading.Thread(target=worker, daemon=True).start()
 

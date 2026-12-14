@@ -717,7 +717,7 @@ def _prepare_receipt_image(image_bytes):
 
 
 def _ocr_quality(items, total, raw_text):
-    total_label = bool(re.search(r"합계|총액|결제|TOTAL", re.sub(r"\s+", "", raw_text), re.I))
+    total_label = bool(re.search(r"총합|합계|총액|결제|TOTAL", re.sub(r"\s+", "", raw_text), re.I))
     item_total = sum(int(item.get("price", 0)) for item in items)
     score = min(0.55, len(items) * 0.14) + (0.3 if total_label else 0) + (0.15 if items and item_total == total else 0)
     return round(min(1, score), 2)
@@ -768,7 +768,7 @@ def _parse_receipt_text(description):
     items = []; totals = []; pending_total = False; columns = []; section = "unknown"
     number = r"(?<![\w])(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?![0-9,])"
     skip = re.compile(r"사업자|등록번호|승인|카드번호|전화|TEL|주소|거스름|거슬러|받은금액|받은돈|부가세|과세|면세|공급가|할인|포인트|적립|주문번호|거래번호|가맹점번호|할부|매입사|카드종류|비밀번호|와이파이|테이블|봉사료|SERVICE|VAT|TAX|SUBTOTAL|소계", re.I)
-    total_label = re.compile(r"총결제금액|실결제금액|결제금액|받을금액|청구금액|총금액|총액|합계|합계금액|TOTAL|AMOUNTDUE", re.I)
+    total_label = re.compile(r"결제대상금액|총합계?|총결제금액|실결제금액|결제금액|받을금액|청구금액|총금액|총액|합계|합계금액|TOTAL|AMOUNTDUE", re.I)
     for line in lines:
         compact = re.sub(r"\s+", "", line)
         line = re.sub(r"(?<=\d)\s*,\s*(?=\d{3}(?:\D|$))", ",", line)
@@ -782,17 +782,19 @@ def _parse_receipt_text(description):
         if skip.search(compact) or re.search(r"\d{2,4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}:\d{2}", line):
             pending_total = False; continue
         if total_label.search(compact):
-            rank = 3 if re.search(r"실결제|총결제|결제금액|받을금액|청구",compact) else 2
+            rank = 5 if re.match(r"^(?:결제대상금액|총합계?|합계|총결제금액|실결제금액)",compact) else 3 if re.search(r"실결제|총결제|결제금액|받을금액|청구",compact) else 2
             if values and 0 < values[-1] <= 1_000_000_000:
                 totals.append((rank,values[-1]))
-            pending_total = not values
+            pending_total = rank if not values else False
             continue
         if pending_total:
+            prior_rank = pending_total
             pending_total = False
             if len(values)==1 and not re.search(r"[가-힣A-Za-z]",line):
-                if 0 < values[0] <= 1_000_000_000: totals.append((2,values[0]))
+                if 0 < values[0] <= 1_000_000_000: totals.append((prior_rank,values[0]))
                 continue
-        labels = re.findall(r"단가|수량|금액|수량|가격|QTY|QUANTITY|AMOUNT|PRICE",line,re.I)
+        line = re.sub(r"^(?:[0-9]{2,3}\*?\s+)(?=[가-힣A-Za-z(])", "", line) if section == "items" else line
+        labels = re.findall(r"단가|수량|금액|수량|가격|QTY|QUANTITY|AMOUNT|PRICE",compact,re.I)
         if len(labels)>=2 and ('수량' in labels or any(x.upper() in ('QTY','QUANTITY') for x in labels)):
             columns = labels; continue
         if section == "payment" or not matches: continue
@@ -808,6 +810,9 @@ def _parse_receipt_text(description):
         qty=1; amount=nums[-1]
         # Three numeric columns are ambiguous even when a header was found:
         # stores swap unit-price and quantity order. Handle them by arithmetic below.
+        if len(nums) > 3 and nums[-3]*nums[-2] == nums[-1]:
+            name += ' ' + ' '.join(map(str,nums[:-3]))
+            nums = nums[-3:]
         if columns and len(nums)==len(columns) and len(nums) != 3:
             mapped={k.upper():v for k,v in zip(columns,nums)}
             qty=mapped.get('수량',mapped.get('QTY',mapped.get('QUANTITY',1)))
@@ -818,7 +823,9 @@ def _parse_receipt_text(description):
                 amount=unit*qty
         elif len(nums)==3:
             # Korean receipts commonly print either qty/unit/amount or unit/qty/amount.
-            if 1 <= nums[0] <= 1000 and nums[0] * nums[1] == nums[2]:
+            if re.search(r"단가\s*수량", "".join(columns)) and nums[0]*nums[1]==nums[2]:
+                unit, qty, amount = nums
+            elif 1 <= nums[0] <= 1000 and nums[0] * nums[1] == nums[2]:
                 qty, unit, amount = nums
             elif 1 <= nums[1] <= 1000 and nums[0] * nums[1] == nums[2]:
                 unit, qty, amount = nums
@@ -833,7 +840,7 @@ def _parse_receipt_text(description):
         elif len(nums)>3: continue
         if 1<=qty<=1000 and 0<amount<=1_000_000_000:
             items.append({'item':name,'qty':qty,'price':amount})
-    total = max(totals,key=lambda t:t[0])[1] if totals else sum(x['price'] for x in items)
+    total = max(reversed(totals),key=lambda t:t[0])[1] if totals else sum(x['price'] for x in items)
     return items,total
 
 
@@ -885,7 +892,7 @@ def ocr_receipt():
             warnings.append("상품 행을 인식하지 못했습니다. 수량과 금액을 직접 확인해 주세요.")
         if items and sum(x["price"] for x in items) != total:
             warnings.append("상품 금액 합계와 총액이 다릅니다. 누락 상품 또는 할인 여부를 확인해 주세요.")
-        if not re.search(r"합계|총액|결제|TOTAL", re.sub(r"\s+", "", raw_text), re.I):
+        if not re.search(r"총합|합계|총액|결제|TOTAL", re.sub(r"\s+", "", raw_text), re.I):
             warnings.append("총액 표시를 찾지 못해 인식한 상품 금액 합계를 사용했습니다.")
         if confidence < 0.7:
             warnings.append(f"인식 신뢰도 {round(confidence * 100)}%입니다. 저장 전 품목과 총액을 확인해 주세요.")
