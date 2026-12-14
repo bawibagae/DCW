@@ -13,70 +13,26 @@ import ssl
 import certifi
 import uuid
 import requests
-import urllib3
+from functools import lru_cache
 
-# 안드로이드 SSL 인증서 경고 숨김
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-def api_request(method, path, json_data=None, auth=True, timeout=120, token=None):
-    headers = {}
-    if json_data is not None:
-        headers["Content-Type"] = "application/json"
-    if auth and token:
-        headers["Authorization"] = f"Bearer {token}"
-        
-    url = f"{API_BASE_URL}{path}"
-    
-    try:
-        response = requests.request(
-            method=method.upper(),
-            url=url,
-            json=json_data,
-            headers=headers,
-            timeout=timeout,
-            verify=certifi.where()
-        )
-        
-        status_code = response.status_code
-        try:
-            data = response.json()
-        except:
-            data = {"error": response.text or "서버 응답을 읽을 수 없습니다."}
-            
-        if status_code >= 400:
-            message = data.get("error", "서버 오류") if isinstance(data, dict) else "서버 오류"
-            trace = data.get("request_id") if isinstance(data, dict) else None
-            suffix = f"\n요청 ID: {trace}" if trace and str(trace) not in str(message) else ""
-            raise RuntimeError(f"HTTP {status_code} · {path}\n{message}{suffix}")
-            
-        return data
-        
-    except requests.exceptions.RequestException as exc:
-        raise RuntimeError(f"서버 연결 실패\n{url}\n{exc}")
-
+@lru_cache(maxsize=1)
 def get_https_context():
     return ssl.create_default_context(cafile=certifi.where())
 
 from fractions import Fraction
 from kivy.app import App
-from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
 from kivy.core.window import Window
 from kivy.core.text import LabelBase
 from kivy.graphics import Color, RoundedRectangle, Line, Rectangle
 from kivy.metrics import dp
-from kivy.properties import NumericProperty
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
-from kivy.uix.checkbox import CheckBox
 from kivy.uix.filechooser import FileChooserListView
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
-from kivy.uix.screenmanager import ScreenManager, Screen, FadeTransition
-from kivy.uix.stencilview import StencilView
-from kivy.uix.floatlayout import FloatLayout
-from kivy.properties import StringProperty
+from kivy.uix.screenmanager import ScreenManager, Screen, SlideTransition
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner, SpinnerOption
 from kivy.uix.textinput import TextInput
@@ -106,8 +62,6 @@ except Exception:
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 실제 배포 서버 주소로 환경변수 API_BASE_URL을 지정하세요.
 API_BASE_URL = os.getenv("API_BASE_URL", "https://dcw-6vyo.onrender.com").rstrip("/")
-WEB_URL = os.getenv("WEB_URL", "https://bawibagae.github.io/DCW-web/")
-
 LOCAL_REGULAR_FONT = os.path.join(BASE_DIR, "NanumGothic.ttf")
 LOCAL_BOLD_FONT = os.path.join(BASE_DIR, "NanumGothicBold.ttf")
 
@@ -199,28 +153,28 @@ def api_request(method, path, json_data=None, auth=True, timeout=70, token=None)
 def _multipart_upload_image(path, token, timeout=120):
     if os.path.getsize(path) > 10 * 1024 * 1024:
         raise ValueError("이미지는 10MB 이하로 선택해 주세요.")
-        
+
     url = f"{API_BASE_URL}/api/ocr"
     headers = {"Authorization": f"Bearer {token}"}
     mime_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
     filename = os.path.basename(path) or "receipt.jpg"
-    
+
     try:
         with open(path, "rb") as image_file:
             files = {"image": (filename, image_file, mime_type)}
             response = requests.post(url, headers=headers, files=files, timeout=timeout, verify=certifi.where())
-            
+
         status_code = response.status_code
         try:
             data = response.json()
-        except:
+        except ValueError:
             data = {"error": "OCR 서버가 JSON 대신 다른 응답을 반환했습니다."}
-            
+
         if status_code >= 400:
             raise RuntimeError(data.get("error", f"OCR 서버 오류 ({status_code})"))
-            
+
         return data
-        
+
     except requests.exceptions.RequestException as exc:
         raise RuntimeError(f"OCR 서버 연결 실패\n{exc}")
 
@@ -266,27 +220,17 @@ _Builder.load_string("""
     hint_text_color: 0.36, 0.39, 0.44, 1
 """)
 
-COLOR_BG = (0.9490196078431372, 0.9647058823529412, 0.984313725490196, 1)
-COLOR_SURFACE = (1.0, 1.0, 1.0, 1)
-COLOR_SURFACE_BLUE = (0.9176470588235294, 0.9529411764705882, 1.0, 1)
-COLOR_PRIMARY = (0.0784313725490196, 0.3803921568627451, 0.8509803921568627, 1)
-COLOR_PRIMARY_DARK = (0.06274509803921569, 0.2901960784313726, 0.6588235294117647, 1)
-COLOR_PRIMARY_LIGHT = (0.9098039215686274, 0.9450980392156862, 1.0, 1)
-COLOR_TEXT = (0.09803921568627451, 0.10588235294117647, 0.12549019607843137, 1)
-COLOR_MUTED = (0.3254901960784314, 0.3686274509803922, 0.4392156862745098, 1)
-COLOR_BORDER = (0.8392156862745098, 0.8784313725490196, 0.9215686274509803, 1)
-COLOR_INPUT_BORDER = (0.4431, 0.5843, 0.6392, 1)
-COLOR_HINT = (0.2784, 0.3922, 0.451, 1)
-COLOR_SUCCESS = (0.0784, 0.4118, 0.3059, 1)
-
-
-# Set True for the dark shared-surface palette before building the APK.
-DARK_SURFACES = False
-if DARK_SURFACES:
-    COLOR_SURFACE=(.075,.13,.16,1); COLOR_BG=(.05,.10,.13,1)
-    COLOR_SURFACE_BLUE=(.13,.22,.25,1); COLOR_TEXT=(.95,.97,.97,1)
-    COLOR_MUTED=(.76,.84,.85,1); COLOR_HINT=COLOR_MUTED
-    COLOR_BORDER=(.33,.46,.49,1); COLOR_INPUT_BORDER=(.54,.66,.68,1)
+# Shared palette for account, receipt and settlement views.
+COLOR_BG = get_color_from_hex('#F3F6FC')
+COLOR_SURFACE = (1, 1, 1, 1)
+COLOR_PRIMARY = get_color_from_hex('#145BDD')
+COLOR_PRIMARY_DARK = get_color_from_hex('#0B409F')
+COLOR_PRIMARY_LIGHT = COLOR_SURFACE_BLUE = get_color_from_hex('#E5EFFF')
+COLOR_TEXT = get_color_from_hex('#122342')
+COLOR_HINT = COLOR_MUTED = get_color_from_hex('#536582')
+COLOR_INPUT_BORDER = get_color_from_hex('#B3C5E3')
+COLOR_BORDER = get_color_from_hex('#D4DFF0')
+COLOR_SUCCESS = get_color_from_hex('#09735B')
 
 def make_label(text="", font_size=16, bold=False, **kwargs):
     color = kwargs.pop("color", COLOR_TEXT)
@@ -303,15 +247,16 @@ class SoftButton(Button):
     """Shared button surface with role-aware colors and restrained press feedback."""
     def __init__(self, tone, radius=12, role="secondary", **kwargs):
         self.role = role
+        self.corner_dp = radius
         self._base_tone = tone
-        self._base_text_color = kwargs.get("color", COLOR_TEXT)
+        self._base_text_color = kwargs.setdefault("color", COLOR_TEXT)
         kwargs.setdefault("background_normal", "")
         kwargs.setdefault("background_down", "")
         kwargs.setdefault("background_color", (0, 0, 0, 0))
         super().__init__(**kwargs)
         with self.canvas.before:
             self._tone = Color(*tone)
-            self._shape = RoundedRectangle(radius=[dp(8)])
+            self._shape = RoundedRectangle(radius=[dp(radius)])
             self._outline_color = Color(0, 0, 0, 0)
             self._outline = Line(rounded_rectangle=(0, 0, 0, 0, dp(radius)), width=1)
         self.bind(pos=self._draw, size=self._draw, state=self._draw, disabled=self._draw)
@@ -322,7 +267,7 @@ class SoftButton(Button):
         x,y=self.x+inset,self.y+inset
         w,h=max(0,self.width-2*inset),max(0,self.height-2*inset)
         self._shape.pos=(x,y); self._shape.size=(w,h)
-        self._outline.rounded_rectangle=(x,y,w,h,dp(8))
+        self._outline.rounded_rectangle=(x,y,w,h,dp(self.corner_dp))
         self._outline_color.rgba = COLOR_INPUT_BORDER if self.role=='secondary' else (0,0,0,0)
         tone=self._base_tone
         if self.disabled:
@@ -332,7 +277,6 @@ class SoftButton(Button):
             self.color=self._base_text_color
         else:
             self._tone.rgba=tone; self.color=self._base_text_color
-        self.opacity=1
 
 
 def make_button(text="",bold=False,**kwargs):
@@ -349,13 +293,6 @@ def make_ghost_button(text="", bold=False, **kwargs):
     kwargs.setdefault("font_size", dp(14))
     kwargs.setdefault("color", COLOR_MUTED)
     return SoftButton((0, 0, 0, 0), role="ghost", radius=10, text=text, **kwargs)
-
-
-def make_destructive_button(text="", **kwargs):
-    kwargs.setdefault("size_hint_y", None)
-    kwargs.setdefault("height", dp(50))
-    return SoftButton((1, .94, .93, 1), role="destructive", radius=12, text=text,
-                      font_name=FONT_BOLD, font_size=dp(15), color=(.72, .22, .19, 1), **kwargs)
 
 
 def make_header_button(text="", bold=False, width=None):
@@ -386,9 +323,9 @@ class ModernTextInput(TextInput):
         self.padding = [dp(15), dp(15), dp(15), dp(15)]
         self.use_handles = True
         self.write_tab = False
-        
+
         with self.canvas.before:
-            Color(rgba=COLOR_SURFACE)
+            Color(*COLOR_SURFACE)
             self.bg_rect = RoundedRectangle(radius=[dp(10)])
             self.halo_color=Color(1,.85,.05,0)
             self.halo=Line(width=dp(2))
@@ -400,10 +337,10 @@ class ModernTextInput(TextInput):
     def update_canvas(self,*args):
         x,y=self.pos; w,h=self.size
         self.bg_rect.pos=self.pos; self.bg_rect.size=self.size
-        self.halo_color.rgba=(1,.85,.05,1 if self.focus else 0)
+        self.halo_color.rgba=(*COLOR_PRIMARY[:3], .22 if self.focus else 0)
         self.halo.rounded_rectangle=(x,y,w,h,dp(10))
         inset=dp(3) if self.focus else 0
-        self.border_color.rgba=COLOR_TEXT if self.focus else COLOR_INPUT_BORDER
+        self.border_color.rgba=COLOR_PRIMARY if self.focus else COLOR_INPUT_BORDER
         self.border_line.width=dp(1.6 if self.focus else 1)
         self.border_line.rounded_rectangle=(x+inset,y+inset,max(0,w-2*inset),max(0,h-2*inset),dp(9))
 
@@ -411,132 +348,11 @@ def make_text_input(**kwargs):
     return ModernTextInput(**kwargs)
 
 
-_glass_wash = None
-
-def glass_wash():
-    global _glass_wash
-    if _glass_wash is None:
-        from kivy.graphics.texture import Texture
-        from math import exp
-        n = 64
-        buf = bytearray()
-        for j in range(n):
-            for i in range(n):
-                x, y = i/(n-1), j/(n-1)
-                wave = exp(-12*(y-.22-.56*x)**2)
-                glow = exp(-8*((x-.14)**2+(y-.88)**2))
-                ripple = exp(-390*(y-.19-.55*x)**2) + .6*exp(-550*(y-.69+.34*x)**2)
-                buf.extend((int(188-48*ripple+36*wave+20*glow), int(220-19*ripple+21*wave+9*glow), int(235-8*wave+11*glow),255))
-        tex = Texture.create(size=(n,n), colorfmt='rgba')
-        pixels = bytes((int(v*.17) if DARK_SURFACES and k%4!=3 else v) for k,v in enumerate(buf))
-        def upload(t):
-            t.blit_buffer(pixels,colorfmt='rgba',bufferfmt='ubyte')
-        upload(tex)
-        tex.add_reload_observer(upload)
-        # Keep callback alive when Android restores the graphics context.
-        glass_wash.reload = upload
-        tex.mag_filter = 'linear'
-        _glass_wash = tex
-    return _glass_wash
-
-class BaseLayout(BoxLayout):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        with self.canvas.before:
-            Color(1,1,1,1)
-            self._bg = RoundedRectangle(texture=glass_wash(), radius=[0])
-        self.bind(pos=self._update_bg, size=self._update_bg)
-        self._update_bg()
-
-    def _update_bg(self, *_):
-        self._bg.pos, self._bg.size = self.pos, self.size
-
-# Capture the currently bound draw target before drawing each glass panel.
-# Reading the active viewport also supports ScrollView's intermediate FBO.
-_lens_source = None
-_LENS_FS = '''$HEADER$
-uniform vec2 panel;
-uniform vec2 viewport_size;
-uniform vec2 viewport_origin;
-uniform float radius;
-void main(){
- vec2 p=(tex_coord0-.5)*panel;
- float r=min(radius,min(panel.x,panel.y)*.45);
- vec2 q=abs(p)-panel*.5+r;
- float d=length(max(q,0.))+min(max(q.x,q.y),0.)-r;
- if(d>0.) discard;
- vec2 n=sign(p)*(length(max(q,0.))>.001 ? normalize(max(q,0.)) : (q.x>q.y ? vec2(1.,0.) : vec2(0.,1.)));
- float edge=exp(d/max(1.,r*.82));
- vec2 uv=(gl_FragCoord.xy-viewport_origin)/viewport_size;
- vec2 bend=n*edge*r*.95/viewport_size;
- vec2 pad=.5/viewport_size;
- vec3 c=vec3(texture2D(texture0,clamp(uv-bend*1.10,pad,1.-pad)).r,texture2D(texture0,clamp(uv-bend,pad,1.-pad)).g,texture2D(texture0,clamp(uv-bend*.90,pad,1.-pad)).b);
- float shine=pow(max(dot(n,normalize(vec2(-.6,.8))),0.),2.)*exp(d/1.8);
- gl_FragColor=vec4(mix(c,vec3(.95,.99,1.),.15)+shine*.37,frag_color.a);
-}'''
-
-class GlassDock(BoxLayout):
-    def __init__(self, **kwargs):
-        kwargs.setdefault('orientation','vertical'); kwargs.setdefault('padding',dp(16)); kwargs.setdefault('spacing',dp(8))
-        super().__init__(**kwargs)
-        from kivy.graphics import RenderContext, Callback, Rectangle
-        self._lens = None
-        with self.canvas.before:
-            Color(*COLOR_SURFACE_BLUE)
-            self._bg=RoundedRectangle(radius=[dp(10)])
-        try:
-            from kivy.graphics import opengl as gl
-            from kivy.graphics.texture import Texture
-            self._gl, self._Texture = gl, Texture
-            rc=RenderContext(use_parent_projection=True,use_parent_modelview=True)
-            rc.shader.fs=_LENS_FS
-            if not rc.shader.success: raise RuntimeError('glass shader unavailable')
-            with rc:
-                Color(1,1,1,1)
-                self._quad=Rectangle(size=(0,0))
-            # The fallback surface must not be in the sampled image.
-            self.canvas.before.remove(self._bg)
-            self._capture_cb=Callback(self._capture)
-            self.canvas.before.add(self._capture_cb); self.canvas.before.add(rc)
-            self._lens=rc
-        except Exception as exc:
-            print('Glass initialization:',exc)
-        self.bind(pos=self._update_bg,size=self._update_bg); self._update_bg()
-
-    def _capture(self,*_):
-        global _lens_source
-        gl=self._gl
-        try:
-            x,y,w,h=gl.glGetIntegerv(gl.GL_VIEWPORT)
-            if min(w,h)<1: return
-            if _lens_source is None or tuple(_lens_source.size)!=(w,h):
-                _lens_source=self._Texture.create(size=(w,h),colorfmt='rgba')
-            active=gl.glGetIntegerv(gl.GL_ACTIVE_TEXTURE)[0]; gl.glActiveTexture(gl.GL_TEXTURE0)
-            prev=gl.glGetIntegerv(gl.GL_TEXTURE_BINDING_2D)[0]
-            try:
-                gl.glBindTexture(gl.GL_TEXTURE_2D,_lens_source.id)
-                gl.glCopyTexSubImage2D(gl.GL_TEXTURE_2D,0,0,0,x,y,w,h)
-            finally:
-                gl.glBindTexture(gl.GL_TEXTURE_2D,prev); gl.glActiveTexture(active)
-            if self._quad.texture is not _lens_source: self._quad.texture=_lens_source
-            self._lens['viewport_size']=(float(w),float(h));self._lens['viewport_origin']=(float(x),float(y))
-        except Exception as exc:
-            print('Glass capture unavailable:',exc)
-            from kivy.clock import Clock
-            if not getattr(self,'_fallback_pending',False):
-                self._fallback_pending=True;Clock.schedule_once(self._fallback,0)
-
-    def _fallback(self,*_):
-        self.canvas.before.remove(self._capture_cb);self.canvas.before.remove(self._lens);self._lens=None;self.canvas.before.add(self._bg)
-
-    def _update_bg(self,*_):
-        self._bg.pos,self._bg.size=self.pos,self.size
-        if self._lens is not None:
-            self._quad.pos,self._quad.size=self.pos,self.size
-            self._lens['panel']=(float(max(self.width,1)),float(max(self.height,1))); self._lens['radius']=float(dp(14))
+def action_bar(**kwargs):
+    return ref_box(COLOR_SURFACE, 12, **kwargs)
 
 class Card(BoxLayout):
-    """Paper receipt surface; keep all content outside the refraction pass."""
+    """Receipt with a perforation rule."""
     def __init__(self, **kw):
         kw.setdefault('orientation','vertical'); kw.setdefault('spacing',dp(8)); kw.setdefault('padding',dp(16))
         super().__init__(**kw)
@@ -563,7 +379,7 @@ class KoreanSpinnerOption(SpinnerOption):
 def show_message(title, message):
     content = BoxLayout(orientation="vertical", padding=dp(24), spacing=dp(20))
     scroll = ScrollView(do_scroll_x=False)
-    
+
     label = Label(
         text=str(message),
         font_name=FONT_REGULAR,
@@ -576,11 +392,11 @@ def show_message(title, message):
     label.bind(width=lambda obj,w: setattr(obj,"text_size",(max(dp(40),w),None)))
     label.bind(texture_size=lambda obj,v: setattr(obj,"height",v[1]))
     scroll.add_widget(label)
-    
+
     content.add_widget(scroll)
     btn = make_primary_button("확인", size_hint_y=None, height=dp(50))
     content.add_widget(btn)
-    
+
     popup = Popup(
         title=title,
         title_font=FONT_BOLD,
@@ -595,10 +411,10 @@ def show_message(title, message):
         height=dp(220),
         auto_dismiss=False
     )
-    
+
     # 팝업 배경 하얗게
     with popup.canvas.before:
-        Color(rgba=COLOR_SURFACE)
+        Color(*COLOR_SURFACE)
         popup.bg_rect = RoundedRectangle(radius=[dp(16)])
     popup.bind(pos=lambda obj,v: setattr(popup.bg_rect, 'pos', v))
     popup.bind(size=lambda obj,v: setattr(popup.bg_rect, 'size', v))
@@ -630,9 +446,9 @@ def show_toast(message):
     toast.y = dp(48)
 
     with toast.canvas.before:
-        Color(rgba=COLOR_BORDER)                       # 얇은 테두리
+        Color(*COLOR_BORDER)                       # 얇은 테두리
         toast._border = RoundedRectangle(radius=[dp(8)])
-        Color(rgba=COLOR_SURFACE)                      # 흰 배경
+        Color(*COLOR_SURFACE)                      # 흰 배경
         toast._bg = RoundedRectangle(radius=[dp(8)])
     def _draw(*_):
         toast._border.pos = toast.pos
@@ -653,7 +469,7 @@ def show_toast(message):
 def add_logo_header(screen):
     header = BoxLayout(orientation="horizontal", size_hint_y=None,
                        height=dp(44), spacing=dp(6))
-    logo = SoftButton(COLOR_PRIMARY_DARK, radius=8, text="DUTCH 더치페이",
+    logo = SoftButton(COLOR_PRIMARY_DARK, radius=8, text="DutchPay",
                       font_name=FONT_BOLD, font_size=dp(13),
                       color=(1, 1, 1, 1), size_hint=(None, None),
                       width=dp(104), height=dp(36), pos_hint={"center_y": .5})
@@ -672,7 +488,6 @@ def add_logo_header(screen):
     def refresh(*_):
         user.text = "마이페이지" if SESSION_STATE["current_user"] else "로그인"
     refresh()
-    screen.bind(on_pre_enter=refresh)
     user.bind(on_release=lambda *_: setattr(screen.manager, "current",
               "mypage" if SESSION_STATE["current_user"] else "login"))
     header.add_widget(user)
@@ -680,171 +495,16 @@ def add_logo_header(screen):
 
 
 def add_page_layout():
-    return BaseLayout(orientation="vertical", padding=[dp(16), dp(14)], spacing=dp(12))
-
-
-# ============================================================
-# OCR
-# ============================================================
-def parse_receipt_items_and_total(image_bytes):
-    if vision is None:
-        return [], 0
-    try:
-        client = vision.ImageAnnotatorClient()
-        image = vision.Image(content=image_bytes)
-        response = client.text_detection(image=image)
-        texts = response.text_annotations
-        if not texts:
-            return [], 0
-
-        lines = texts[0].description.split("\n")
-        items = []
-        detected_total = 0
-
-        ignore_keywords = [
-            "등록", "POS", "pos", "포스", "일시", "날짜", "시간", "점포",
-            "가맹점", "사업자", "대표", "TEL", "Tel", "tel", "주소",
-            "승인", "카드", "현금", "VAT", "vat", "부가세", "TAX", "tax",
-            "테이블", "주문", "영수증", "BILL", "Bill", "전표", "고객",
-        ]
-        total_keywords = ["합계", "총액", "총결제금액", "결제금액", "받을금액", "TOTAL", "Total"]
-
-        for line in lines:
-            line_str = line.strip()
-            if not line_str:
-                continue
-
-            if any(keyword in line_str for keyword in total_keywords):
-                numbers = re.findall(r"[\d,]+", line_str)
-                if numbers:
-                    value = int(numbers[-1].replace(",", ""))
-                    detected_total = max(detected_total, value)
-                continue
-
-            if any(k in line_str for k in ignore_keywords):
-                continue
-
-            match_three = re.search(r"^(.+?)\s+(\d+)\s+([\d,]+)원?$", line_str)
-            match_two = re.search(r"^(.+?)\s+([\d,]+)원?$", line_str)
-
-            if match_three:
-                item_name = match_three.group(1).strip()
-                qty = int(match_three.group(2))
-                price_str = match_three.group(3).replace(",", "")
-                if price_str.isdigit():
-                    price = int(price_str)
-                    if 500 <= price <= 1_000_000:
-                        items.append({"item": item_name, "price": price, "qty": qty})
-
-            elif match_two:
-                item_name = match_two.group(1).strip()
-                price_str = match_two.group(2).replace(",", "")
-                cleaned = re.sub(r"[\[\]\(\)\{\}\:\-\=\.\,]", "", item_name).strip()
-                if cleaned.isdigit() or not cleaned:
-                    continue
-                if price_str.isdigit():
-                    price = int(price_str)
-                    if 500 <= price <= 1_000_000:
-                        qty_match = re.search(r"(\d+)\s*(인분|개|병|잔|개입|줄)?", item_name)
-                        qty = int(qty_match.group(1)) if qty_match else 1
-                        items.append({"item": item_name, "price": price, "qty": qty})
-
-        if detected_total == 0 and items:
-            detected_total = sum(item["price"] for item in items)
-        return items, detected_total
-
-    except Exception as e:
-        print(f"OCR 분석 중 오류가 발생했습니다: {e}")
-        return [], 0
-
-
-# ============================================================
-# APP LANDING
-# ============================================================
-class LandingPanel(BoxLayout):
-    def __init__(self, color, **kwargs):
-        super().__init__(**kwargs)
-        with self.canvas.before:
-            self._bg_color = Color(*color); self._bg = RoundedRectangle(radius=[dp(24)])
-        self.bind(pos=self._paint, size=self._paint)
-    def _paint(self, *_): self._bg.pos, self._bg.size = self.pos, self.size
-
-class WordMask(StencilView):
-    """단어 하나를 담는 '창문'. 창문 밖으로 나간 글자는 잘려 보이지 않음.
-    offset: -1 = 창문 아래(숨김) → 0 = 제자리 → 1 = 창문 위(숨김)"""
-    offset = NumericProperty(-1.0)
-
-    def __init__(self, text, font_size, bold, color, **kwargs):
-        super().__init__(size_hint=(None, None), **kwargs)
-        self.label = Label(text=text, font_name=FONT_BOLD if bold else FONT_REGULAR,
-                           font_size=dp(font_size), color=color, size_hint=(None, None))
-        self.label.texture_update()
-        self.label.size = self.label.texture_size
-        self.size = (self.label.width, self.label.height + dp(4))
-        self.add_widget(self.label)
-        self.bind(pos=self._place, size=self._place, offset=self._place)
-        self._place()
-
-    def _place(self, *_):
-        self.label.x = self.x
-        self.label.y = self.y + dp(2) + self.offset * self.height
-
-
-class SlideText(BoxLayout):
-    """여러 줄 문장을 단어 단위로 아래→위로 올라오게 보여주는 위젯"""
-    def __init__(self, font_size, bold=False, color=None, per_word=True, **kwargs):
-        super().__init__(orientation="vertical", size_hint_y=None, spacing=dp(2), **kwargs)
-        self.font_size, self.bold = font_size, bold
-        self.color = color or COLOR_TEXT
-        self.per_word = per_word
-        self.words = []
-
-    def set_text(self, text):
-        for w in self.words:
-            Animation.cancel_all(w)
-        self.clear_widgets(); self.words = []
-        height = 0
-        for line in text.split("\n"):
-            row = BoxLayout(orientation="horizontal", size_hint_y=None, spacing=dp(6))
-            parts = line.split(" ") if self.per_word else [line]
-            row_h = 0
-            for part in parts:
-                if not part:
-                    continue
-                mask = WordMask(part, self.font_size, self.bold, self.color)
-                row.add_widget(mask); self.words.append(mask)
-                row_h = max(row_h, mask.height)
-            row.add_widget(Widget())          # 왼쪽 정렬용 빈칸
-            row.height = row_h or dp(self.font_size)
-            self.add_widget(row); height += row.height + self.spacing
-        self.height = height
-
-    def reveal(self, delay=0.0, step=0.07, duration=0.75):
-        """단어가 아래에서 위로 차례대로 올라옴"""
-        for i, w in enumerate(self.words):
-            w.offset = -1
-            anim = Animation(d=delay + i * step) + Animation(offset=0, d=duration, t="out_cubic")
-            anim.start(w)
-        return delay + max(len(self.words) - 1, 0) * step + duration
-
-    def hide(self, delay=0.0, step=0.04, duration=0.5):
-        """단어가 위로 밀려 올라가며 사라짐"""
-        for i, w in enumerate(self.words):
-            Animation.cancel_all(w)
-            anim = Animation(d=delay + i * step) + Animation(offset=1, d=duration, t="in_cubic")
-            anim.start(w)
-        return delay + max(len(self.words) - 1, 0) * step + duration
-
-    def stop(self):
-        for w in self.words:
-            Animation.cancel_all(w)
+    return ref_box(COLOR_BG, padding=[dp(16), dp(12)], spacing=dp(10))
 
 
 def studio_heading(kicker, title):
-    band=LandingPanel((.055,.23,.26,1),orientation='vertical',padding=[dp(14),dp(4)],size_hint_y=None,height=dp(52))
-    for text,pt,bold,tint in [(kicker,10,True,(.70,.92,.88,1)),(title,19,True,(1,1,1,1))]:
-        label=make_label(text,pt,bold,color=tint,halign='left',valign='middle')
-        label.bind(size=lambda w,v:setattr(w,'text_size',v)); band.add_widget(label)
+    band = BoxLayout(orientation='vertical', size_hint_y=None, height=dp(58))
+    for text, size, tone, height in [(kicker, 11, COLOR_PRIMARY, 20), (title, 24, COLOR_TEXT, 38)]:
+        label = make_label(text, size, True, color=tone, halign='left', valign='middle',
+                           height=dp(height), size_hint_y=None)
+        label.bind(size=lambda w,v: setattr(w, 'text_size', v))
+        band.add_widget(label)
     return band
 
 def ui_action(box, text, handler, primary=False):
@@ -863,22 +523,8 @@ def ui_scroll(main):
     return box
 
 
-def ui_text(box, text, pt=15, bold=False):
-    label = make_label(text, pt, bold, size_hint_y=None, halign='left', valign='middle')
-    label.bind(width=lambda w,v: setattr(w,'text_size',(v,None)))
-    label.bind(texture_size=lambda w,v: setattr(w,'height',max(dp(28),v[1]+dp(10))))
-    box.add_widget(label)
-
-
-# Native, interactive layouts based on the supplied mobile references.
-REF_WHITE=(1,1,1,1)
-REF_INK=get_color_from_hex('#171717')
-REF_BLUE=get_color_from_hex('#0874F9')
-REF_SKY=get_color_from_hex('#1598EA')
-REF_PALE=get_color_from_hex('#E3F1FF')
-REF_CANVAS=get_color_from_hex('#E9F0F2')
-REF_MUTED=get_color_from_hex('#526270')
-
+REF_WHITE, REF_INK, REF_BLUE = COLOR_SURFACE, COLOR_TEXT, COLOR_PRIMARY
+REF_SKY, REF_PALE, REF_CANVAS, REF_MUTED = COLOR_PRIMARY, COLOR_SURFACE_BLUE, COLOR_BG, COLOR_MUTED
 
 def ref_box(tone=REF_WHITE, radius=0, **kwargs):
     kwargs.setdefault('orientation','vertical')
@@ -902,10 +548,9 @@ def ref_gap(box, height):
     box.add_widget(Widget(size_hint_y=None,height=dp(height)))
 
 
-def ref_button(box,text,callback,tone=REF_INK,ink=REF_WHITE,height=46,radius=8,**kwargs):
+def ref_button(box,text,callback,tone=REF_BLUE,ink=REF_WHITE,height=50,radius=8,**kwargs):
     button=SoftButton(tone,role='primary',radius=radius,text=text,font_name=FONT_BOLD,
                       font_size=dp(14),color=ink,size_hint_y=None,height=dp(height),**kwargs)
-    button._shape.radius=[dp(radius)]
     button.bind(on_release=callback)
     box.add_widget(button)
     return button
@@ -935,16 +580,16 @@ def ref_logo(box):
 def ref_field(box, title, hint, **kwargs):
     ref_label(box,title,12,True)
     widget=TextInput(hint_text=hint,font_name=FONT_REGULAR,font_size=dp(14),
-        background_normal='',background_active='',background_color=get_color_from_hex('#F5F5F5'),
+        background_normal='',background_active='',background_color=COLOR_BG,
         foreground_color=REF_INK,hint_text_color=REF_MUTED,cursor_color=REF_BLUE,
-        multiline=False,write_tab=False,padding=(dp(12),dp(11)),size_hint_y=None,height=dp(43),**kwargs)
+        multiline=False,write_tab=False,padding=(dp(12),dp(11)),size_hint_y=None,height=dp(48),**kwargs)
     box.add_widget(widget)
     return widget
 
 
 def ref_doc(box,heading,body,title=None,version=None):
     ref_logo(box)
-    ref_label(box,heading,22,True,min_height=40)
+    ref_label(box,heading,24,True,min_height=40)
     if title:
         ref_gap(box,9)
         ref_label(box,title,18,True)
@@ -956,7 +601,7 @@ def ref_doc(box,heading,body,title=None,version=None):
 
 
 def ref_panel(box,tone=REF_WHITE):
-    panel=ref_box(tone,10,size_hint_y=None,padding=dp(13),spacing=dp(3))
+    panel=ref_box(tone,12,size_hint_y=None,padding=dp(16),spacing=dp(5))
     panel.bind(minimum_height=panel.setter('height'))
     box.add_widget(panel)
     return panel
@@ -988,10 +633,9 @@ class LandingScreen(Screen):
         lower=ref_box(padding=(dp(18),dp(9),dp(18),dp(22)),spacing=dp(7),size_hint_y=None)
         lower.bind(minimum_height=lower.setter('height'))
         ref_label(lower,'  '.join('●' if i==self.page else '○' for i in range(3)),11,align='center',color=REF_BLUE)
-        ref_label(lower,title,20,True,align='center',min_height=31)
+        ref_label(lower,title,24,True,align='center',min_height=31)
         ref_label(lower,body,14,align='center',color=REF_MUTED,min_height=30)
-        ref_button(lower,'시작하기',self.start,REF_BLUE,height=42,radius=22,
-                   size_hint_x=.53,pos_hint={'center_x':.5})
+        ref_button(lower,'시작하기',self.start,REF_BLUE,height=52,radius=8)
         shell.add_widget(lower)
         self.add_widget(shell)
 
@@ -1022,69 +666,63 @@ class LandingScreen(Screen):
 # HOME
 # ============================================================
 class HomeScreen(Screen):
-    def on_enter(self):
-        self.clear_widgets()
-        main = add_page_layout()
-        user = SESSION_STATE.get("current_user") or {}
-        greeting = BoxLayout(size_hint_y=None, height=dp(64))
-        avatar = SoftButton(COLOR_SURFACE_BLUE, text="MY", font_name=FONT_BOLD, font_size=dp(15), color=COLOR_PRIMARY, size_hint_x=None, width=dp(54))
-        avatar.bind(on_release=lambda *_: setattr(self.manager, "current", "mypage" if user else "login"))
-        greeting.add_widget(avatar)
-        greeting.add_widget(make_label(f"안녕하세요, {user.get('name', '더치페이')}님", 23, True, color=COLOR_TEXT, padding=[dp(14),0]))
-        main.add_widget(greeting)
+    def on_enter(self, *_):
+        user = SESSION_STATE.get('current_user') or {}
+        if not self.children:
+            shell = add_page_layout()
+            top = BoxLayout(size_hint_y=None, height=dp(48))
+            ref_logo(top)
+            ref_button(top, '알림', lambda *_: self.go('notifications'), REF_WHITE, REF_BLUE,
+                       height=44, size_hint_x=None, width=dp(62))
+            shell.add_widget(top)
+            body = ui_scroll(shell)
+            self.greeting = ref_label(body, '', 21, True)
+            ticket = ref_box(REF_WHITE, 12, size_hint_y=None, padding=dp(18), spacing=dp(7))
+            ticket.bind(minimum_height=ticket.setter('height'))
+            self.count = ref_label(ticket, '', 14, True, color=REF_MUTED)
+            self.balance = ref_label(ticket, '', 30, True, color=REF_INK)
+            rule = Widget(size_hint_y=None, height=dp(12))
+            with rule.canvas:
+                Color(*COLOR_INPUT_BORDER)
+                line = Line(dash_length=dp(5), dash_offset=dp(4))
+            def redraw(w,*_):
+                line.points=(w.x,w.center_y,w.right,w.center_y)
+            rule.bind(size=redraw,pos=redraw)
+            ticket.add_widget(rule)
+            ref_button(ticket, '영수증으로 새 정산', self.start_new_settlement)
+            body.add_widget(ticket)
+            row = BoxLayout(size_hint_y=None, height=dp(46))
+            ref_label(row, '최근 정산', 18, True, min_height=46)
+            ref_button(row, '새로고침', self.refresh, REF_PALE, REF_BLUE, height=44,
+                       size_hint_x=None, width=dp(90))
+            body.add_widget(row)
+            self.recent = ref_panel(body)
+            ref_button(body, '정산 방법 보기', lambda *_: open_guide(self), REF_CANVAS, REF_MUTED)
+            nav = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(6))
+            for label, dest in [('친구','friends'),('전체 내역','history'),('내 정보','mypage')]:
+                ref_button(nav, label, lambda *_,d=dest:self.go(d), REF_WHITE, REF_INK)
+            shell.add_widget(nav)
+            self.add_widget(shell)
+        self.greeting.text = str(user.get('name') or '더치페이') + '님, 안녕하세요'
+        self.update_history()
 
-        tabs = BoxLayout(size_hint_y=None, height=dp(43), spacing=dp(8))
-        tabs.add_widget(SoftButton(COLOR_SURFACE_BLUE, text="정산", font_name=FONT_BOLD, font_size=dp(16), color=COLOR_PRIMARY))
-        friends_tab = SoftButton(COLOR_BG, text="친구", font_name=FONT_BOLD, font_size=dp(16), color=COLOR_MUTED)
-        friends_tab.bind(on_release=lambda *_: setattr(self.manager, "current", "friends"))
-        tabs.add_widget(friends_tab); main.add_widget(tabs)
+    def go(self, name):
+        self.manager.current = name if SESSION_STATE.get('current_user') else 'login'
 
-        history = SESSION_STATE["history"]
-        total = sum(int(item.get("total", 0)) for item in history)
-        summary = LandingPanel((.07,.25,.29,1), orientation="vertical", padding=dp(22), spacing=dp(7), size_hint_y=None, height=dp(166))
-        summary.add_widget(make_label("OVERVIEW   /   함께 정산한 금액", 14, color=(1,1,1,0.8), size_hint_y=None, height=dp(25)))
-        summary.add_widget(make_label(f"{total:,}원", 32, True, color=(1,1,1,1), size_hint_y=None, height=dp(48)))
-        summary_row = BoxLayout(size_hint_y=None, height=dp(38))
-        summary_row.add_widget(make_label(f"정산 {len(history)}건", 14, color=(1,1,1,0.8)))
-        scan = SoftButton(COLOR_PRIMARY, text="영수증 찍기", font_name=FONT_BOLD, font_size=dp(14), color=(1,1,1,1), size_hint_x=None, width=dp(128))
-        scan.bind(on_release=self.start_new_settlement); summary_row.add_widget(scan); summary.add_widget(summary_row); main.add_widget(summary)
+    def update_history(self):
+        rows = SESSION_STATE['history'][:50]
+        self.count.text = f'최근 정산 {len(rows)}건 합계'
+        self.balance.text = ref_money(sum(int(r.get('total') or 0) for r in rows))
+        self.recent.clear_widgets()
+        if not rows:
+            ref_label(self.recent, '첫 영수증을 추가하면 여기에 정산 내역이 보여요.', 14, color=REF_MUTED)
+        for item in rows[:3]:
+            ref_label(self.recent, '{}   ·   영수증 {}장'.format(item.get('date',''),item.get('count',0)), 13, color=REF_MUTED)
+            ref_label(self.recent, ref_money(item.get('total')), 19, True, min_height=34)
 
-        recent = Card(size_hint_y=None, height=dp(126))
-        recent_head = BoxLayout(size_hint_y=None, height=dp(28))
-        recent_head.add_widget(make_label("최근 정산", 18, True)); refresh = make_label("새로고침", 13, True, color=COLOR_PRIMARY, halign="right")
-        refresh.bind(on_touch_down=lambda obj,touch: self.refresh() if obj.collide_point(*touch.pos) else None)
-        recent_head.add_widget(refresh); recent.add_widget(recent_head)
-        if history:
-            item = history[-1]
-            recent.add_widget(make_label(f"{item['date']} · {', '.join(item['members'][:3])}", 14, color=COLOR_MUTED, size_hint_y=None, height=dp(22)))
-            recent.add_widget(make_label(f"{item['total']:,}원 · {item['count']}개 영수증", 17, True, size_hint_y=None, height=dp(27)))
-        else:
-            recent.add_widget(make_label("첫 영수증을 스캔해 정산을 시작해 보세요.", 14, color=COLOR_MUTED, size_hint_y=None, height=dp(46)))
-        tiles = BoxLayout(orientation="vertical",spacing=dp(10),size_hint_y=None)
-        def fit_tiles(*_):
-            wide=main.width>=dp(620); tiles.orientation="horizontal" if wide else "vertical"; tiles.height=dp(126) if wide else dp(244)
-        main.bind(width=fit_tiles); fit_tiles(); tiles.add_widget(recent)
-
-        help_card = Card(size_hint_y=None, height=dp(108))
-        help_card.add_widget(make_label("처음이신가요?", 17, True, size_hint_y=None, height=dp(27)))
-        help_card.add_widget(make_label("영수증을 촬영하고, 함께한 사람을 선택하면 끝이에요.", 14, color=COLOR_MUTED))
-        tiles.add_widget(help_card); main.add_widget(tiles)
-
-        nav = GlassDock(orientation="horizontal",size_hint_y=None, height=dp(58), spacing=dp(8), padding=[dp(4), dp(4)])
-        home_nav = SoftButton(COLOR_SURFACE_BLUE, radius=12, role="nav_active", text="⌂  홈", font_name=FONT_BOLD, font_size=dp(13), color=COLOR_PRIMARY)
-        pay_nav = SoftButton(COLOR_SURFACE, radius=12, role="nav", text="＋  새 정산", font_name=FONT_BOLD, font_size=dp(13), color=COLOR_MUTED)
-        pay_nav.bind(on_release=self.start_new_settlement)
-        more_nav = SoftButton(COLOR_SURFACE, radius=12, role="nav", text="●  내 정보", font_name=FONT_BOLD, font_size=dp(13), color=COLOR_MUTED)
-        more_nav.bind(on_release=lambda *_: setattr(self.manager, "current", "mypage" if user else "login"))
-        nav.add_widget(home_nav); nav.add_widget(pay_nav); nav.add_widget(more_nav); main.add_widget(nav)
-
-        self.add_widget(main)
-
-    def refresh(self):
-        if SESSION_STATE["current_user"]:
-            load_history_from_server()
-            load_notifications_from_server()
-        self.on_enter()
+    def refresh(self, *_):
+        load_history_from_server()
+        load_notifications_from_server()
 
     def start_new_settlement(self, *_):
         SESSION_STATE["receipts"] = []
@@ -1151,13 +789,12 @@ class LoginScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-        from kivy.uix.image import Image
         shell=ref_box(padding=(dp(18),dp(8)))
         main=ui_scroll(shell)
         main.spacing=dp(5)
         ref_logo(main)
         ref_gap(main,27)
-        ref_label(main,'다시 만나서 반갑습니다!',22,True,align='center',min_height=44)
+        ref_label(main,'더치페이 로그인',24,True,align='center',min_height=44)
         ref_gap(main,12)
         self.email_input=ref_field(main,'이메일','이메일을 입력하세요',input_type='mail')
         self.pw_input=ref_field(main,'비밀번호','비밀번호를 입력하세요',password=True)
@@ -1428,7 +1065,7 @@ class SignupScreen(Screen):
         main.spacing=dp(6)
         ref_logo(main)
         ref_gap(main,26)
-        ref_label(main,'정산메이트 회원가입',21,True,align='center',min_height=39)
+        ref_label(main,'더치페이 회원가입',24,True,align='center',min_height=39)
         ref_label(main,'간단한 정보만 입력하면 시작할 수 있어요.',12,align='center',color=REF_BLUE)
         ref_gap(main,13)
         self.name_input=ref_field(main,'이름','이름을 입력하세요')
@@ -1566,15 +1203,12 @@ class MyPageScreen(Screen):
         ref_label(body,str(user.get('name') or '사용자'),18,True,align='center')
         if user.get('email'):
             ref_label(body,str(user['email']),12,align='center',color=REF_MUTED)
-        shortcuts=BoxLayout(size_hint_y=None,height=dp(66),spacing=dp(4))
-        for symbol,label,dest in [('♧','친구','friends'),('≡','정산 내역','history'),('◉','알림','notifications')]:
-            ref_button(shortcuts,symbol+'\n'+label,lambda *_,where=dest:setattr(self.manager,'current',where),
-                       REF_WHITE,REF_MUTED,height=60)
-        ref_button(shortcuts,'↪\n로그아웃',self.do_logout,REF_WHITE,get_color_from_hex('#B73732'),height=60)
-        body.add_widget(shortcuts)
-        ref_gap(body,18)
-        ref_label(body,'사용 안내',14,True,color=REF_MUTED)
-        ref_button(body,'정산 튜토리얼  ›',lambda *_:open_guide(self),get_color_from_hex('#F6F8F9'),REF_INK)
+        ref_gap(body, 14)
+        for label,dest in [('친구 관리','friends'),('정산 내역','history'),('입금 알림','notifications')]:
+            ref_button(body,label,lambda *_,where=dest:setattr(self.manager,'current',where),REF_CANVAS,REF_INK)
+        ref_button(body,'정산 가이드',lambda *_:open_guide(self),REF_PALE,REF_BLUE)
+        ref_gap(body,12)
+        ref_button(body,'로그아웃',self.do_logout,REF_WHITE,get_color_from_hex('#B73732'))
         self.add_widget(shell)
 
     def do_logout(self, *_):
@@ -1585,8 +1219,14 @@ class MyPageScreen(Screen):
         SESSION_STATE["current_user"] = None
         SESSION_STATE["friends"] = []
         SESSION_STATE["notifications"] = []
-        self.manager.current = "home"
-
+        SESSION_STATE['receipts'] = []
+        SESSION_STATE['history'] = []
+        app = App.get_running_app()
+        event = getattr(app, '_notification_event', None)
+        if event is not None:
+            event.cancel()
+            app._notification_event = None
+        self.manager.current = 'login'
 
 # ============================================================
 # NOTIFICATIONS
@@ -1672,7 +1312,7 @@ class NotificationsScreen(Screen):
             top.add_widget(make_label('더치페이',12,True,color=REF_INK))
             top.add_widget(make_label(str(n.get('created_at') or '')[:16].replace('T',' '),11,color=REF_MUTED))
             card.add_widget(top)
-            ref_label(card,str(n.get('title') or '새 알림'),15,True)
+            ref_label(card,str(n.get('title') or '새 알림'),17,True)
             if n.get('message'):
                 ref_label(card,str(n['message']),13,color=REF_MUTED)
 
@@ -1951,9 +1591,11 @@ def upload_receipt_with_retry(path, token):
 
 
 class CameraScreen(Screen):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.build_ui()
+    def on_pre_enter(self, *_):
+        if not self.children:
+            self.build_ui()
+        else:
+            self.render_receipts()
 
     def build_ui(self):
         self.clear_widgets()
@@ -1969,13 +1611,13 @@ class CameraScreen(Screen):
         )
         main.add_widget(self.status)
 
-        action_row = GlassDock(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
-        camera_btn = make_button("카메라", size_hint_x=0.5)
+        action_row = action_bar(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
+        camera_btn = make_primary_button("영수증 촬영", size_hint_x=0.5)
         camera_btn.bind(on_press=self.open_camera)
-        
+
         file_btn = make_button("갤러리", size_hint_x=0.5)
         file_btn.bind(on_press=self.open_file)
-        
+
         action_row.add_widget(camera_btn)
         action_row.add_widget(file_btn)
         main.add_widget(action_row)
@@ -1986,22 +1628,22 @@ class CameraScreen(Screen):
 
         self.receipt_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12))
         self.receipt_box.bind(minimum_height=self.receipt_box.setter("height"))
-        receipt_scroll = ScrollView(size_hint_y=None, height=dp(200))
+        receipt_scroll = ScrollView(do_scroll_x=False)
         receipt_scroll.add_widget(self.receipt_box)
         main.add_widget(receipt_scroll)
 
         settlement_btn = make_primary_button(
-            "이 영수증들로 정산 시작하기",
+            "메뉴 나누기",
             size_hint_y=None, height=dp(60)
         )
         settlement_btn.bind(on_press=lambda *_: setattr(self.manager, "current", "settle"))
         main.add_widget(settlement_btn)
 
-        main.add_widget(Widget())
         self.add_widget(main)
         self.render_receipts()
 
     def render_receipts(self):
+        self.status.text = "영수증 {}장 준비됨".format(len(SESSION_STATE['receipts']))
         self.receipt_box.clear_widgets()
         receipts = SESSION_STATE.get("receipts", [])
         if not receipts:
@@ -2022,7 +1664,7 @@ class CameraScreen(Screen):
 
     def remove_receipt(self, index):
         del SESSION_STATE["receipts"][index]
-        self.build_ui()
+        self.render_receipts()
 
     def load_sample(self, *_):
         SESSION_STATE["receipts"].append({
@@ -2034,7 +1676,7 @@ class CameraScreen(Screen):
             ],
             "total": 48000,
         })
-        self.build_ui()
+        self.render_receipts()
 
     def open_camera(self, *_):
         guide=ref_box(REF_WHITE,14,padding=dp(18),spacing=dp(7))
@@ -2058,7 +1700,7 @@ class CameraScreen(Screen):
         content_holder = BoxLayout(orientation="vertical")
         popup = Popup(title="카메라 촬영", title_font=FONT_BOLD, title_color=COLOR_TEXT, title_align='center', background="", background_color=(1,1,1,1), overlay_color=(0,0,0,0.45), separator_color=(0,0,0,0), content=content_holder, size_hint=(0.95, 0.7))
         with popup.canvas.before:
-            Color(rgba=COLOR_SURFACE)
+            Color(*COLOR_SURFACE)
             popup.bg_rect = RoundedRectangle(radius=[dp(16)])
         popup.bind(pos=lambda obj,v: setattr(popup.bg_rect, 'pos', v))
         popup.bind(size=lambda obj,v: setattr(popup.bg_rect, 'size', v))
@@ -2162,7 +1804,7 @@ class CameraScreen(Screen):
             size_hint=(0.95, 0.85),
         )
         with popup.canvas.before:
-            Color(rgba=COLOR_SURFACE)
+            Color(*COLOR_SURFACE)
             popup.bg_rect = RoundedRectangle(radius=[dp(16)])
         popup.bind(pos=lambda obj,v: setattr(popup.bg_rect, 'pos', v))
         popup.bind(size=lambda obj,v: setattr(popup.bg_rect, 'size', v))
@@ -2251,7 +1893,7 @@ class CameraScreen(Screen):
         actions.add_widget(cancel)
         actions.add_widget(save)
         layout.add_widget(actions)
-        
+
         popup = Popup(
             title="영수증 인식 결과 수정",
             title_font=FONT_BOLD,
@@ -2264,7 +1906,7 @@ class CameraScreen(Screen):
             size_hint=(.95, .85)
         )
         with popup.canvas.before:
-            Color(rgba=COLOR_SURFACE)
+            Color(*COLOR_SURFACE)
             popup.bg_rect = RoundedRectangle(radius=[dp(16)])
         popup.bind(pos=lambda obj,v: setattr(popup.bg_rect, 'pos', v))
         popup.bind(size=lambda obj,v: setattr(popup.bg_rect, 'size', v))
@@ -2294,7 +1936,7 @@ class CameraScreen(Screen):
                 else:
                     SESSION_STATE["receipts"][index] = receipt
                 popup.dismiss()
-                self.build_ui()
+                self.render_receipts()
             except (ValueError, IndexError) as exc:
                 show_message("입력 확인", str(exc))
 
@@ -2305,41 +1947,18 @@ class CameraScreen(Screen):
 # ============================================================
 # SETTLEMENT
 # ============================================================
-class QtyInput(TextInput):
-    max_value = NumericProperty(1)
-
-    def __init__(self, **kwargs):
-        super().__init__(input_filter="int", multiline=False, **kwargs)
-        self.font_name = FONT_REGULAR
-        self.foreground_color = COLOR_TEXT
-        self.background_color = COLOR_SURFACE
-        self.bind(focus=self._focus_changed)
-
-    def _focus_changed(self, _, focused):
-        if not focused:
-            self.normalize()
-
-    def normalize(self):
-        try:
-            value = int(self.text)
-        except Exception:
-            value = 1
-        value = max(1, min(value, max(1, int(self.max_value))))
-        self.text = str(value)
-
-
 class MemberRow(BoxLayout):
     def __init__(self,member,max_qty,on_changed,**kwargs):
         super().__init__(orientation="horizontal",size_hint_y=None,height=dp(55),spacing=dp(10),**kwargs)
         self.member=member
         self.max_qty=int(max_qty)
         self.on_changed=on_changed
-        self._updating=False
-        self.checkbox=CheckBox()
-        self.name_button=make_button(member)
+        self.selected=False
+        self.name_button=make_button(member, shorten=True, shorten_from='right', halign='center', valign='middle')
+        self.name_button.bind(size=lambda w,v:setattr(w,'text_size',(max(dp(1),v[0]-dp(8)),v[1])))
         self.name_button.bind(on_release=self._toggle)
         self.add_widget(self.name_button)
-        
+
         control_box = BoxLayout(size_hint_x=None, width=dp(120), spacing=dp(5))
         self.minus=make_button("-",bold=True,size_hint_x=None,width=dp(40))
         self.minus.bind(on_release=lambda *_:self._step(-1))
@@ -2349,22 +1968,21 @@ class MemberRow(BoxLayout):
         self.plus=make_button("+",bold=True,size_hint_x=None,width=dp(40))
         self.plus.bind(on_release=lambda *_:self._step(1))
         control_box.add_widget(self.plus)
-        
+
         self.add_widget(control_box)
         self._paint()
-        
+
     def _paint(self):
-        active=self.checkbox.active
-        self.name_button.text=("선택 · " if active else "") + self.member
+        active=self.selected
+        self.name_button.text=self.member
         self.name_button._base_tone=COLOR_PRIMARY if active else COLOR_PRIMARY_LIGHT
         self.name_button._base_text_color=(1,1,1,1) if active else COLOR_PRIMARY
-        self.name_button._tone.rgba=COLOR_PRIMARY if active else COLOR_PRIMARY_LIGHT
-        self.name_button.color=(1,1,1,1) if active else COLOR_PRIMARY
+        self.name_button._draw()
         self.minus.disabled=not active
-        
+
     def _toggle(self,*_):
-        self._step(-self.selected_qty() if self.checkbox.active else 1)
-        
+        self._step(-self.selected_qty() if self.selected else 1)
+
     def _step(self,delta):
         old=self.selected_qty()
         screen=getattr(self,"settle_screen",None)
@@ -2376,26 +1994,26 @@ class MemberRow(BoxLayout):
             return
         self.set_value(value)
         self.on_changed()
-        
+
     def set_value(self,value):
         value=max(0,min(int(value),self.max_qty))
-        self.checkbox.active=value>0
+        self.selected=value>0
         self.qty.text=str(value)
         self._paint()
-        
+
     def selected_qty(self):
-        return int(self.qty.text) if self.checkbox.active else 0
-        
+        return int(self.qty.text) if self.selected else 0
+
     def set_max_allowed(self,allowed):
         if self.selected_qty()>allowed:self.set_value(allowed)
-        
+
     def set_check_disabled(self,disabled):
-        self.name_button.disabled=bool(disabled and not self.checkbox.active)
+        self.name_button.disabled=bool(disabled and not self.selected)
 
 
 
 class SettleScreen(Screen):
-    def on_enter(self):
+    def on_pre_enter(self):
         self.build_ui()
 
     def build_ui(self):
@@ -2455,9 +2073,7 @@ class SettleScreen(Screen):
 
         self.add_member_field()
 
-        member_scroll = ScrollView(size_hint_y=None, height=dp(180))
-        member_scroll.add_widget(self.member_box)
-        main.add_widget(member_scroll)
+        main.add_widget(self.member_box)
 
         member_actions = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(10))
         add_name_btn = make_button("+ 인원 추가", size_hint_x=0.45)
@@ -2472,27 +2088,29 @@ class SettleScreen(Screen):
                                    color=COLOR_MUTED, size_hint_y=None, height=dp(28))
         main.add_widget(friends_label)
 
-        self.friend_quick_box = BoxLayout(size_hint_y=None, height=dp(45), spacing=dp(8))
-        main.add_widget(self.friend_quick_box)
+        quick = ScrollView(do_scroll_y=False, size_hint_y=None, height=dp(52))
+        self.friend_quick_box = BoxLayout(size_hint_x=None, spacing=dp(8))
+        self.friend_quick_box.bind(minimum_width=self.friend_quick_box.setter('width'))
+        quick.add_widget(self.friend_quick_box)
+        main.add_widget(quick)
         self.render_friend_quick_add()
 
         total = sum(r["total"] for r in self.current_receipts)
-        total_card = Card(size_hint_y=None, height=dp(80))
+        total_card = Card(size_hint_y=None, height=dp(104))
         total_card.add_widget(make_label(f"전체 영수증 {len(self.current_receipts)}장", 14, False,
                                          color=COLOR_MUTED, size_hint_y=None, height=dp(24)))
         total_card.add_widget(make_label(f"총 결제금액 {total:,}원", 22, True, size_hint_y=None, height=dp(35)))
         main.add_widget(total_card)
 
-        self.items_scroll = ScrollView(size_hint_y=None,height=dp(460),do_scroll_x=False)
+        self.items_scroll = body_scroll
         self.items_container = BoxLayout(
             orientation="vertical", size_hint_y=None,
             spacing=dp(16), padding=[0, dp(5), 0, dp(5)]
         )
         self.items_container.bind(minimum_height=self.items_container.setter("height"))
-        self.items_scroll.add_widget(self.items_container)
-        main.add_widget(self.items_scroll)
+        main.add_widget(self.items_container)
 
-        action_row = GlassDock(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
+        action_row = action_bar(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
         add_receipt = make_button("영수증 재선택", size_hint_x=0.35)
         add_receipt.bind(on_press=lambda *_: setattr(self.manager, "current", "camera"))
         settle_btn = make_primary_button("정산 링크 복사하기", size_hint_x=0.65)
@@ -2523,7 +2141,9 @@ class SettleScreen(Screen):
 
     def _focus_items_area(self):
         if hasattr(self, "items_scroll"):
-            self.items_scroll.scroll_y = 1
+            children = self.items_container.children
+            if children:
+                self.items_scroll.scroll_to(children[-1].children[-1] if children[-1].children else children[-1], animate=False)
 
     def add_member_field(self, preset=""):
         row = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(10))
@@ -2565,7 +2185,7 @@ class SettleScreen(Screen):
         self.friend_quick_box.clear_widgets()
         friends = SESSION_STATE.get("friends", [])
         if not friends:
-            self.friend_quick_box.add_widget(make_label("친구가 없습니다.", 13, color=COLOR_MUTED))
+            self.friend_quick_box.add_widget(make_label("친구가 없습니다.", 13, color=COLOR_MUTED, size_hint_x=None, width=dp(160)))
             return
 
         for friend in friends[:4]:
@@ -2618,10 +2238,7 @@ class SettleScreen(Screen):
                 max_qty = max(1, int(item["qty"]))
                 sub = Card(size_hint_y=None, height=dp(60 + 55 * len(members)), padding=dp(12))
                 sub.bind(minimum_height=sub.setter("height"))
-                sub.add_widget(make_label(
-                    f"{item['item']}  {item['price']:,}원 · {max_qty}개",
-                    16, True, size_hint_y=None, height=dp(30)
-                ))
+                ref_label(sub, f"{item['item']}  {item['price']:,}원 · {max_qty}개",16, True,min_height=32)
 
                 rows = []
                 for member in members:
@@ -2665,27 +2282,25 @@ class SettleScreen(Screen):
                 for row in reversed(rows):
                     if overflow <= 0:
                         break
-                    if not row.checkbox.active:
+                    if not row.selected:
                         continue
                     current = row.selected_qty()
-                    reduce_by = min(max(0, current - 1), overflow)
+                    reduce_by = min(current, overflow)
                     if reduce_by:
-                        row._updating = True
-                        row.qty.text = str(current - reduce_by)
-                        row._updating = False
+                        row.set_value(current - reduce_by)
                         overflow -= reduce_by
 
                 selected = sum(r.selected_qty() for r in rows)
 
             if key in getattr(self,"item_status",{}):
-                self.item_status[key].text=f"배분 {selected}/{max_qty} · 남은수량 {max(0,max_qty-selected)}"
+                self.item_status[key].text=f"배분 {selected} / {max_qty}"
                 self.item_status[key].color=COLOR_PRIMARY if selected==max_qty else COLOR_MUTED
             for row in rows:
                 row.plus.disabled=selected>=max_qty
                 own = row.selected_qty()
                 other = selected - own
                 remaining = max_qty - other
-                if row.checkbox.active:
+                if row.selected:
                     row.set_max_allowed(max(1, remaining))
                     row.set_check_disabled(False)
                 else:
@@ -2804,10 +2419,12 @@ class SettleScreen(Screen):
         Clipboard.copy(share_url)
 
         total = data["total_amount"]
-        SESSION_STATE["history"].append({
+        SESSION_STATE["history"].insert(0, {
             "date": datetime.date.today().strftime("%Y-%m-%d"),
             "total": total,
             "members": [p["name"] for p in data["participants"]],
+            "participants": data["participants"],
+            "paid_count": sum(p.get('status') == 'paid' for p in data['participants']),
             "count": len(data["receipts"]),
         })
 
@@ -2819,6 +2436,22 @@ class SettleScreen(Screen):
 # ============================================================
 # SERVER LOAD HELPERS
 # ============================================================
+_pending_lists = set()
+
+
+def fetch_list(path, success):
+    # Only one in-flight refresh per account and endpoint.
+    key = (SESSION_STATE.get('token'), path)
+    if not key[0] or key in _pending_lists:
+        return
+    _pending_lists.add(key)
+    def done(data):
+        _pending_lists.discard(key)
+        if key[0] == SESSION_STATE.get('token') and isinstance(data, list):
+            success(data)
+    async_api('GET', path, None, done, lambda _: done(None))
+
+
 def load_friends_from_server():
     if not SESSION_STATE.get("token"):
         return
@@ -2831,7 +2464,7 @@ def load_friends_from_server():
         elif screen == "settle":
             App.get_running_app().root.get_screen("settle").render_friend_quick_add()
 
-    async_api("GET", "/api/friends", None, success, lambda _err: None)
+    fetch_list("/api/friends", success)
 
 
 def load_notifications_from_server():
@@ -2839,6 +2472,8 @@ def load_notifications_from_server():
         return
 
     def success(data):
+        if data == SESSION_STATE.get("notifications"):
+            return
         old_ids = {n["id"] for n in SESSION_STATE.get("notifications", [])}
         SESSION_STATE["notifications"] = data
 
@@ -2854,7 +2489,7 @@ def load_notifications_from_server():
         if root.current == "notifications":
             root.get_screen("notifications").render()
 
-    async_api("GET", "/api/notifications", None, success, lambda _err: None)
+    fetch_list("/api/notifications", success)
 
 
 def load_history_from_server():
@@ -2862,44 +2497,21 @@ def load_history_from_server():
         return
 
     def success(data):
+        if data == SESSION_STATE.get("history"):
+            return
         SESSION_STATE["history"] = data
         root = App.get_running_app().root
         if root.current == "home":
-            root.get_screen("home").on_enter()
+            root.get_screen("home").update_history()
         elif root.current == "history" and not getattr(root.get_screen("history"),'showing_detail',False):
             root.get_screen("history").render()
 
-    async_api("GET", "/api/settlements?mine=1", None, success, lambda _err: None)
+    fetch_list("/api/settlements?mine=1", success)
 
 
 # ============================================================
 # APP
 # ============================================================
-class SmoothTransition(FadeTransition):
-    """화면 전환: 옆으로 밀지 않고 부드럽게 겹쳐 바뀜.
-    기존 코드가 transition.direction 을 바꾸므로 direction 속성만 남겨둠."""
-    direction = StringProperty("left")
-
-
-def mobile_header(box, title, back, marker='', close=False):
-    row=BoxLayout(size_hint_y=None,height=dp(48),spacing=dp(5))
-    button=make_ghost_button('닫기' if close else '뒤로',size_hint=(None,1),width=dp(60))
-    button.bind(on_release=back)
-    row.add_widget(button)
-    row.add_widget(make_label(title,18,True))
-    row.add_widget(make_label(marker,12,color=COLOR_MUTED,size_hint_x=None,width=dp(60)))
-    box.add_widget(row)
-
-
-def mobile_surface():
-    root=BoxLayout(orientation='vertical',padding=dp(20),spacing=dp(10))
-    with root.canvas.before:
-        Color(1,1,1,1)
-        paint=Rectangle(pos=root.pos,size=root.size)
-    root.bind(pos=lambda _,v:setattr(paint,'pos',v),size=lambda _,v:setattr(paint,'size',v))
-    return root
-
-
 class GuideScreen(Screen):
     PAGES=(('정산을 시작해요','새 정산을 열고 영수증을 준비하세요.'),
            ('영수증을 추가해요','카메라로 촬영하거나 갤러리에서 고르세요.'),
@@ -2918,14 +2530,14 @@ class GuideScreen(Screen):
         from kivy.uix.image import Image
         self.clear_widgets()
         main=ref_box(padding=(dp(14),dp(8),dp(14),dp(15)),spacing=dp(6))
-        ref_header(main,'',self.close,f'{self.page+1} / 5')
+        ref_header(main,'정산 가이드',self.close,f'{self.page+1} / 5')
         middle=ref_box()
-        middle.add_widget(Widget(size_hint_y=.75))
+        middle.add_widget(Widget(size_hint_y=.18))
         middle.add_widget(Image(source=os.path.join(BASE_DIR,'assets',f'guide_{self.page+1}.png'),fit_mode='contain',size_hint_y=1))
         title,text=self.PAGES[self.page]
-        ref_label(middle,title,18,True,align='center',min_height=36)
+        ref_label(middle,title,22,True,align='center',min_height=36)
         ref_label(middle,text,13,align='center',color=REF_MUTED)
-        middle.add_widget(Widget(size_hint_y=.58))
+        middle.add_widget(Widget(size_hint_y=.25))
         main.add_widget(middle)
         row=BoxLayout(size_hint_y=None,height=dp(44),spacing=dp(9))
         previous=ref_button(row,'이전',lambda *_:self.move(-1),REF_PALE,REF_MUTED,height=44)
@@ -2976,12 +2588,22 @@ class HistoryScreen(Screen):
         ref_header(main,'정산 상세',lambda *_:self.render())
         box=ui_scroll(main)
         hero=ref_panel(box)
-        ref_label(hero,'정산 내역',21,True,align='center',min_height=46)
+        ref_label(hero,ref_money(item.get('total')),27,True,align='center',min_height=46)
         ref_label(hero,str(item.get('date') or '')[:16].replace('T',' '),13,align='center',color=REF_MUTED)
         ref_label(box,'정산 정보',15,True)
         card=ref_panel(box)
         ref_label(card,f"영수증   {item.get('count',0)}장",14)
-        ref_label(card,'정산 금액   '+ref_money(item.get('total')),20,True)
+        people = item.get('participants') or []
+        if people:
+            ref_label(card, '입금 완료   {}/{}명'.format(item.get('paid_count',0),len(people)),15,True,color=REF_BLUE)
+            ref_label(box, '참여자별 금액', 15, True)
+            for person in people:
+                line=ref_panel(box)
+                ref_label(line,str(person.get('name') or '참여자'),15,True)
+                paid=person.get('status')=='paid'
+                ref_label(line,ref_money(person.get('amount')) + ('   ·   입금 완료' if paid else '   ·   대기 중'),15,color=COLOR_SUCCESS if paid else REF_MUTED)
+        elif item.get('members'):
+            ref_label(card,', '.join(item['members']),14,color=REF_MUTED)
         self.add_widget(main)
 
 def open_guide(screen):
@@ -2993,7 +2615,12 @@ class LogoSplash(Screen):
     def on_enter(self):
         from kivy.uix.image import Image
         self.clear_widgets()
-        self.add_widget(Image(source=os.path.join(BASE_DIR,'assets','DCW_logo.png'),fit_mode='contain'))
+        page=ref_box()
+        page.add_widget(Widget())
+        page.add_widget(Image(source=os.path.join(BASE_DIR,'assets','DCW_logo.png'),fit_mode='contain', size_hint_y=None,height=dp(108)))
+        ref_label(page,'DutchPay',24,True,align='center',color=REF_BLUE)
+        page.add_widget(Widget())
+        self.add_widget(page)
         Clock.schedule_once(self.finish,1.5)
 
     def finish(self,*_):
@@ -3004,7 +2631,7 @@ class LogoSplash(Screen):
 class DutchPayApp(App):
     def build(self):
         self.title = "영수증 더치페이"
-        sm = ScreenManager(transition=SmoothTransition(duration=0.35))
+        sm = ScreenManager(transition=SlideTransition(duration=0.16))
         sm.add_widget(LogoSplash(name="logo_splash"))
         sm.add_widget(LandingScreen(name="landing"))
         sm.add_widget(GuideScreen(name="guide"))
@@ -3033,6 +2660,8 @@ class DutchPayApp(App):
                         child.dismiss()
                     return True
             current=self.root.current
+            if current in ('home', 'login', 'logo_splash'):
+                return False
             if current=='history' and self.root.get_screen('history').showing_detail:
                 self.root.get_screen('history').render()
                 return True
@@ -3040,7 +2669,7 @@ class DutchPayApp(App):
                 self.root.get_screen('guide').close()
                 return True
             self.root.transition.direction = "right"
-            self.root.current = {'signup':'login','history':'mypage','notifications':'mypage','mypage':'home'}.get(current,'landing')
+            self.root.current = {'signup':'login','history':'mypage','notifications':'mypage','mypage':'home','camera':'home','settle':'camera','friends':'home'}.get(current,'landing')
             return True
         return False
 
@@ -3064,9 +2693,11 @@ class DutchPayApp(App):
     def start_notification_polling(self):
         if self._notification_event is not None:
             self._notification_event.cancel()
-        self._notification_event = Clock.schedule_interval(
-            lambda _dt: load_notifications_from_server(), 15
-        )
+        self._notification_event = Clock.schedule_interval(self._poll_notifications, 15)
+
+    def _poll_notifications(self, *_):
+        if SESSION_STATE.get('token'):
+            load_notifications_from_server()
 
     def notify_payment(self, notification):
         message = notification["message"]

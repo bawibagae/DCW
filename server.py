@@ -8,7 +8,7 @@ import datetime
 import urllib.parse
 import json
 import io
-from functools import wraps
+from functools import wraps, lru_cache
 
 from flask import Flask, request, jsonify, g, send_from_directory
 from werkzeug.exceptions import HTTPException
@@ -671,6 +671,7 @@ def payment_webhook():
 # ============================================================
 # OCR
 # ============================================================
+@lru_cache(maxsize=1)
 def _vision_client():
     if vision is None:
         raise RuntimeError("Google Cloud Vision 모듈이 서버에 설치되어 있지 않습니다.")
@@ -692,6 +693,12 @@ def _prepare_receipt_image(image_bytes):
     try:
         from PIL import Image, ImageEnhance, ImageFilter, ImageOps
         image = Image.open(io.BytesIO(image_bytes))
+        # Avoid allocating several copies of a full phone camera frame.
+        if image.width * image.height > 36_000_000:
+            image.close()
+            return image_bytes, {"preprocessed": False}
+        image.draft('L', (2800, 2800))
+        image.thumbnail((3200, 3200), Image.Resampling.LANCZOS)
         image = ImageOps.exif_transpose(image).convert("L")
         # Small camera frames lose Korean glyph detail; upscale only when useful.
         longest = max(image.size)
@@ -702,7 +709,7 @@ def _prepare_receipt_image(image_bytes):
         image = ImageEnhance.Contrast(image).enhance(1.35)
         image = image.filter(ImageFilter.UnsharpMask(radius=1.4, percent=130, threshold=3))
         output = io.BytesIO()
-        image.save(output, format="JPEG", quality=92, optimize=True)
+        image.save(output, format="JPEG", quality=92, optimize=False)
         return output.getvalue(), {"preprocessed": True, "width": image.width, "height": image.height}
     except Exception:
         # OCR must remain usable if Pillow cannot decode a camera-specific format.
@@ -893,39 +900,39 @@ def ocr_receipt():
 @app.route("/api/settlements", methods=["GET"])
 @login_required
 def settlements_list():
-    rows = db().execute("""
-        SELECT s.id, s.total_amount, s.created_at, s.public_token,
-               COUNT(sp.id) AS participant_count,
-               SUM(CASE WHEN sp.status='paid' THEN 1 ELSE 0 END) AS paid_count
-        FROM settlements s
-        LEFT JOIN settlement_participants sp ON sp.settlement_id = s.id
-        WHERE s.owner_id = ?
-        GROUP BY s.id
-        ORDER BY s.id DESC
-        LIMIT 50
-    """, (g.current_user["id"],)).fetchall()
-
+    conn = db()
+    rows = conn.execute("""
+        SELECT id, total_amount, created_at, public_token
+        FROM settlements WHERE owner_id=? ORDER BY id DESC LIMIT 50
+    """, (g.current_user['id'],)).fetchall()
+    if not rows:
+        return jsonify([])
+    ids = tuple(row['id'] for row in rows)
+    placeholders = ','.join('?' for _ in ids)
+    members = {key: [] for key in ids}
+    for row in conn.execute(f"""
+        SELECT settlement_id, name, amount, status, paid_at
+        FROM settlement_participants WHERE settlement_id IN ({placeholders})
+        ORDER BY settlement_id, id
+    """, ids).fetchall():
+        person = dict(row)
+        members[person.pop('settlement_id')].append(person)
+    counts = {row['settlement_id']: row['receipt_count'] for row in conn.execute(f"""
+        SELECT settlement_id, COUNT(*) AS receipt_count FROM receipts
+        WHERE settlement_id IN ({placeholders}) GROUP BY settlement_id
+    """, ids).fetchall()}
     result = []
-    for r in rows:
-        participants = db().execute("""
-            SELECT name, amount, status, paid_at
-            FROM settlement_participants
-            WHERE settlement_id=?
-            ORDER BY id
-        """, (r["id"],)).fetchall()
+    encoded_api = urllib.parse.quote(API_BASE_URL, safe='')
+    for row in rows:
+        key = row['id']
+        people = members[key]
         result.append({
-            "id": r["id"],
-            "date": r["created_at"][:10],
-            "total": r["total_amount"],
-            "count": db().execute(
-                "SELECT COUNT(*) FROM receipts WHERE settlement_id=?", (r["id"],)
-            ).fetchone()[0],
-            "members": [p["name"] for p in participants],
-            "paid_count": r["paid_count"] or 0,
-            "participant_count": r["participant_count"] or 0,
-            "participants": [dict(p) for p in participants],
-            "share_url": WEB_URL + "?token=" + r["public_token"] + "&api=" +
-                         urllib.parse.quote(API_BASE_URL, safe=""),
+            'id': key, 'date': str(row['created_at'])[:10],
+            'total': row['total_amount'], 'count': counts.get(key, 0),
+            'members': [person['name'] for person in people],
+            'paid_count': sum(person['status'] == 'paid' for person in people),
+            'participant_count': len(people), 'participants': people,
+            'share_url': WEB_URL + '?token=' + row['public_token'] + '&api=' + encoded_api,
         })
     return jsonify(result)
 
@@ -934,7 +941,7 @@ def settlements_list():
 @login_required
 def notifications():
     rows = db().execute("""
-        SELECT id,kind,title,message,settlement_id,read,created_at
+        SELECT id,kind,title,message,settlement_id,`read`,created_at
         FROM notifications WHERE user_id=?
         ORDER BY id DESC LIMIT 50
     """, (g.current_user["id"],)).fetchall()
@@ -945,7 +952,7 @@ def notifications():
 @login_required
 def notification_read(notification_id):
     db().execute("""
-        UPDATE notifications SET read=1
+        UPDATE notifications SET `read`=1
         WHERE id=? AND user_id=?
     """, (notification_id, g.current_user["id"]))
     db().commit()
@@ -953,5 +960,4 @@ def notification_read(notification_id):
 
 
 if __name__ == "__main__":
-    init_db()
     app.run(host="0.0.0.0", port=PORT, debug=False)
