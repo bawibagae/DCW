@@ -8,11 +8,15 @@
 
     <!-- HTTPS 인증 화면을 처리할 수 있는 앱 조회 -->
     <intent>
-        <action android:name="android.intent.action.VIEW" />
 
-        <category android:name="android.intent.category.BROWSABLE" />
+        <action
+            android:name="android.intent.action.VIEW" />
+
+        <category
+            android:name="android.intent.category.BROWSABLE" />
 
         <data android:scheme="https" />
+
     </intent>
 
 </queries>
