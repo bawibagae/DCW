@@ -1,1 +1,18 @@
-<provider xmlns:android="http://schemas.android.com/apk/res/android" android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" /></provider>
+<queries xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Android Custom Tabs 지원 브라우저 조회 -->
+    <intent>
+        <action
+            android:name="android.support.customtabs.action.CustomTabsService" />
+    </intent>
+
+    <!-- HTTPS 인증 화면을 처리할 수 있는 앱 조회 -->
+    <intent>
+        <action android:name="android.intent.action.VIEW" />
+
+        <category android:name="android.intent.category.BROWSABLE" />
+
+        <data android:scheme="https" />
+    </intent>
+
+</queries>

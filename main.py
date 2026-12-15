@@ -13,7 +13,9 @@ import ssl
 import certifi
 import uuid
 import requests
+import sys
 from functools import lru_cache
+from dcw_kakao import KakaoLoginFlow
 
 @lru_cache(maxsize=1)
 def get_https_context():
@@ -760,14 +762,14 @@ def auth_submit(screen, button, path, payload, success):
 
 
 def social_provider_button(box, vendor, title, tone, callback):
-    from kivy.core.image import Image as CoreImage
+    from kivy.uix.image import Image as ProviderImage
     button = ref_button(box, '', callback, tone, REF_INK, height=52)
     caption = make_label(title, 14, True, color=REF_INK, size_hint=(None, None))
     button.add_widget(caption)
-    button.provider_icon = CoreImage(os.path.join(BASE_DIR, 'assets', vendor + '_icon.png'))
-    with button.canvas.after:
-        Color(1, 1, 1, 1)
-        icon = Rectangle(texture=button.provider_icon.texture, size=(dp(23), dp(23)))
+    icon = ProviderImage(source=os.path.join(BASE_DIR, 'assets', vendor + '_login.png'),
+                         size_hint=(None,None), size=(dp(23),dp(23)), mipmap=True)
+    button.add_widget(icon)
+    button.provider_icon = icon
     def place(*_):
         width=max(dp(20), caption.texture_size[0])
         x=button.center_x-(dp(31)+width)/2
@@ -806,7 +808,7 @@ class LoginScreen(Screen):
                    get_color_from_hex('#F3F3F3'),REF_INK)
         ref_gap(main,3)
         self.social_buttons = {}
-        for vendor,title,tone in (('kakao','카카오',get_color_from_hex('#FEE500')),('google','구글',get_color_from_hex('#F4F4F4'))):
+        for vendor,title,tone in (('kakao','카카오로 로그인',get_color_from_hex('#FEE500')),('google','Google로 로그인',get_color_from_hex('#FFFFFF'))):
             self.social_buttons[vendor] = social_provider_button(main,vendor,title,tone,
                 lambda _,provider=vendor:self.social_login(provider))
         self.social_status=ref_label(main,'',12,align='center',color=REF_MUTED,min_height=0)
@@ -823,22 +825,129 @@ class LoginScreen(Screen):
         self.cancel_social()
 
     def cancel_social(self):
-        job = getattr(self, '_social', None)
-        if job:
+
+        # 카카오 전용 모달 정리
+
+        flow = getattr(
+            self,
+            "_kakao",
+            None,
+        )
+
+        self._kakao = None
+
+        if flow is not None:
+
+            flow.dispose()
+
+        # 기존 소셜 로그인 작업 정리
+
+        job = getattr(
+            self,
+            "_social",
+            None,
+        )
+
+        if job is not None:
+
             job.set()
+
         self._social = None
+
+        # 소셜 로그인 버튼 복구
+
         for button in self.social_buttons.values():
+
             button.pressed_hold = False
+
             button._draw()
-        self.login_button.disabled = bool(getattr(self, '_auth_busy', False))
-        self.social_status.text = ''
+
+        # 이메일 로그인 버튼 복구
+
+        self.login_button.disabled = bool(
+
+            getattr(
+                self,
+                "_auth_busy",
+                False,
+            )
+
+        )
+
+        self.social_status.text = ""
 
     def social_login(self, vendor):
+
         import hashlib
         import secrets
-        if vendor not in self.social_buttons or getattr(self, '_social', None) or getattr(self, '_auth_busy', False):
+
+        # 등록된 로그인 제공자만 허용
+
+        if vendor not in self.social_buttons:
+
             return
+
+        # 기존 소셜 로그인 진행 중
+
+        if getattr(self, "_social", None) is not None:
+
+            return
+
+        # 이메일 로그인 진행 중
+
+        if getattr(self, "_auth_busy", False):
+
+            return
+
+        # 기존 카카오 모달 중복 방지
+
+        if getattr(self, "_kakao", None) is not None:
+
+            return
+
+        # ====================================================
+        # 카카오 로그인 전용 처리
+        # ====================================================
+
+        if vendor == "kakao":
+
+            flow = None
+
+            try:
+
+                flow = KakaoLoginFlow(
+
+                    self,
+
+                    sys.modules[__name__],
+
+                )
+
+                self._kakao = flow
+
+                flow.start()
+
+            except Exception:
+
+                self.cancel_social()
+
+                show_message(
+
+                    "로그인을 완료하지 못했어요",
+
+                    "로그인 화면을 열지 못했어요.\n"
+                    "잠시 후 다시 시도해 주세요.",
+
+                )
+
+            return
+
+        # ====================================================
+        # 기존 Google 로그인 처리
+        # ====================================================
+
         job = self._social = threading.Event()
+
         key = secrets.token_hex(32)
         for provider, button in self.social_buttons.items():
             button.pressed_hold = provider == vendor
@@ -2654,28 +2763,161 @@ class DutchPayApp(App):
         return sm
 
     def handle_back_key(self, window, key, *args):
-        if key == 27 and self.root and self.root.current == 'terms':
-            self.root.get_screen('terms').decline()
+
+        # ====================================================
+        # 카카오 로그인 모달 키보드 처리
+        # ====================================================
+
+        if self.root and self.root.current == "login":
+
+            login_screen = self.root.get_screen("login")
+
+            flow = getattr(
+
+                login_screen,
+
+                "_kakao",
+
+                None,
+
+            )
+
+            if flow is not None and not flow.closed:
+
+                modifiers = (
+
+                    args[2]
+
+                    if len(args) > 2
+
+                    else []
+
+                )
+
+                return flow.handle_key(
+
+                    key,
+
+                    modifiers,
+
+                )
+
+        # ====================================================
+        # 기존 이용약관 화면 뒤로 가기
+        # ====================================================
+
+        if (
+
+            key == 27
+
+            and self.root
+
+            and self.root.current == "terms"
+
+        ):
+
+            self.root.get_screen("terms").decline()
+
             return True
-        if key == 27 and self.root and self.root.current != "landing":
+
+        # ====================================================
+        # 기존 일반 화면 뒤로 가기
+        # ====================================================
+
+        if (
+
+            key == 27
+
+            and self.root
+
+            and self.root.current != "landing"
+
+        ):
+
             from kivy.uix.modalview import ModalView
+
             for child in Window.children:
+
                 if isinstance(child, ModalView):
+
                     if child.auto_dismiss:
+
                         child.dismiss()
+
                     return True
-            current=self.root.current
-            if current in ('home', 'login', 'logo_splash'):
+
+            current = self.root.current
+
+            if current in (
+
+                "home",
+
+                "login",
+
+                "logo_splash",
+
+            ):
+
                 return False
-            if current=='history' and self.root.get_screen('history').showing_detail:
-                self.root.get_screen('history').render()
+
+            if (
+
+                current == "history"
+
+                and self.root.get_screen(
+                    "history"
+                ).showing_detail
+
+            ):
+
+                self.root.get_screen(
+
+                    "history"
+
+                ).render()
+
                 return True
-            if current=='guide':
-                self.root.get_screen('guide').close()
+
+            if current == "guide":
+
+                self.root.get_screen(
+
+                    "guide"
+
+                ).close()
+
                 return True
+
             self.root.transition.direction = "right"
-            self.root.current = {'signup':'login','history':'mypage','notifications':'mypage','mypage':'home','camera':'home','settle':'camera','friends':'home'}.get(current,'landing')
+
+            destinations = {
+
+                "signup": "login",
+
+                "history": "mypage",
+
+                "notifications": "mypage",
+
+                "mypage": "home",
+
+                "camera": "home",
+
+                "settle": "camera",
+
+                "friends": "home",
+
+            }
+
+            self.root.current = destinations.get(
+
+                current,
+
+                "landing",
+
+            )
+
             return True
+
         return False
 
     def on_pause(self):

@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from flask import jsonify, redirect, request
 from oauth_config import get_callback_uri
+from dcw_redirect import return_uri
 
 PROVIDERS = {
     'google': ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token', 'https://openidconnect.googleapis.com/v1/userinfo'),
@@ -34,6 +35,46 @@ def remote(url, form=None, bearer=None):
         headers['Authorization'] = 'Bearer ' + bearer
     with urlopen(Request(url, data=urlencode(form).encode() if form else None, headers=headers), timeout=10) as resp:
         return json.loads(resp.read(262144))
+
+def kakao_nickname(profile):
+
+    account = profile.get("kakao_account") or {}
+
+    if not isinstance(account, dict):
+
+        account = {}
+
+    sources = (
+
+        account.get("profile"),
+
+        profile.get("properties"),
+
+    )
+
+    for source in sources:
+
+        if not isinstance(source, dict):
+
+            continue
+
+        value = source.get("nickname")
+
+        if (
+
+            isinstance(value, str)
+
+            and value.strip()
+
+        ):
+
+            return " ".join(
+
+                value.split()
+
+            )[:100]
+
+    return None
 
 def register_oauth(app, db):
     @app.after_request
@@ -64,7 +105,33 @@ def register_oauth(app, db):
         state = secrets.token_hex(32)
         conn.execute('INSERT INTO oauth_pending (state,provider,proof,expires,status) VALUES (?,?,?,?,?)', (state,provider,proof,now+300,'new'))
         conn.commit()
-        return jsonify(state=state, url=uri.rsplit('/',1)[0]+'/authorize?'+urlencode({'state':state}))
+        result = {
+
+            "state": state,
+
+            "url": (
+
+                uri.rsplit("/", 1)[0]
+
+                + "/authorize?"
+
+                + urlencode({
+
+                    "state": state,
+
+                })
+
+            ),
+
+        }
+
+        # 신규 카카오 인증 탭 기능 지원 여부
+
+        if provider == "kakao":
+
+            result["kakao_ui"] = 1
+
+        return jsonify(result)
 
     @app.get('/api/auth/<provider>/authorize')
     def oauth_authorize(provider):
@@ -84,8 +151,75 @@ def register_oauth(app, db):
         form = dict(client_id=client, redirect_uri=uri, response_type='code', state=state)
         if provider == 'google':
             form.update(scope='openid email profile', prompt='select_account')
-        response = redirect(auth+'?'+urlencode(form))
-        response.set_cookie('dcw_oauth_'+state, browser, max_age=300, secure=True, httponly=True, samesite='Lax', path=uri.split('/api/',1)[0].split('/',3)[-1] if False else '/api/auth/'+provider+'/callback')
+        response = redirect(
+
+            auth + "?" + urlencode(form)
+
+        )
+
+        callback_path = (
+
+            "/api/auth/"
+
+            + provider
+
+            + "/callback"
+
+        )
+
+        # 기존 브라우저 인증 쿠키 유지
+
+        response.set_cookie(
+
+            "dcw_oauth_" + state,
+
+            browser,
+
+            max_age=300,
+
+            secure=True,
+
+            httponly=True,
+
+            samesite="Lax",
+
+            path=callback_path,
+
+        )
+
+        # Android 카카오 Auth Tab 여부 저장
+        # 임의의 URL을 입력받지 않는다.
+
+        if provider == "kakao":
+
+            ui_mode = request.args.get(
+
+                "ui",
+
+                "",
+
+            )
+
+            if ui_mode == "tab":
+
+                response.set_cookie(
+
+                    "dcw_ui_" + state,
+
+                    "tab",
+
+                    max_age=300,
+
+                    secure=True,
+
+                    httponly=True,
+
+                    samesite="Lax",
+
+                    path=callback_path,
+
+                )
+
         return response
 
     @app.get('/api/auth/<provider>/callback')
@@ -99,7 +233,22 @@ def register_oauth(app, db):
         conn.commit()
         if claimed != 1:
             return '로그인 요청이 만료됐습니다.', 400
-        failure = 'failed'
+        failure = (
+
+            "denied"
+
+            if (
+
+                provider == "kakao"
+
+                and request.args.get("error")
+                == "access_denied"
+
+            )
+
+            else "failed"
+
+        )
         try:
             code = request.args.get('code','')
             if not code or request.args.get('error'):
@@ -114,7 +263,37 @@ def register_oauth(app, db):
             if not isinstance(subject, (str,int)) or not subject:
                 raise ValueError('Missing account identifier')
             sub_hash = hashlib.sha256(str(subject).encode()).hexdigest()
-            name = (str(profile.get('name') or 'Google 사용자') if provider == 'google' else '카카오 사용자')[:100]
+            nickname = (
+
+                kakao_nickname(profile)
+
+                if provider == "kakao"
+
+                else None
+
+            )
+
+            name = (
+
+                str(
+
+                    profile.get("name")
+
+                    or "Google 사용자"
+
+                )
+
+                if provider == "google"
+
+                else (
+
+                    nickname
+
+                    or "카카오 사용자"
+
+                )
+
+            )[:100]
             email = profile.get('email') if provider == 'google' and profile.get('email_verified') is True else None
             if not isinstance(email,str) or not re.fullmatch(r'[^\s@]{1,100}@[^\s@]{1,150}',email):
                 email = provider+'-'+sub_hash+'@social.invalid'
@@ -122,7 +301,26 @@ def register_oauth(app, db):
             conn.execute('BEGIN IMMEDIATE')
             identity = conn.execute('SELECT user_id FROM oauth_identities WHERE provider=? AND subject_hash=?',(provider,sub_hash)).fetchone()
             if identity:
-                uid = identity['user_id']
+
+                uid = identity["user_id"]
+
+                if nickname:
+
+                    conn.execute(
+
+                        "UPDATE users "
+                        "SET name=? "
+                        "WHERE id=?",
+
+                        (
+
+                            nickname,
+
+                            uid,
+
+                        ),
+
+                    )
             else:
                 if conn.execute('SELECT id FROM users WHERE email=?',(email,)).fetchone():
                     failure = 'existing'
@@ -137,6 +335,103 @@ def register_oauth(app, db):
             conn.execute("UPDATE oauth_pending SET status=? WHERE state=? AND status='working'",(failure,state))
             conn.commit()
             message = '로그인을 완료하지 못했습니다. DCW 앱에서 확인해 주세요.'
+        # ====================================================
+        # Android 카카오 인증 탭 복귀
+        # ====================================================
+
+        if provider == "kakao":
+
+            ui_mode = request.cookies.get(
+
+                "dcw_ui_" + state,
+
+                "",
+
+            )
+
+            if ui_mode == "tab":
+
+                try:
+
+                    target = return_uri(
+
+                        get_callback_uri("kakao"),
+
+                        state,
+
+                    )
+
+                except ValueError:
+
+                    return (
+
+                        "인증 복귀 설정을 확인해 주세요.",
+
+                        500,
+
+                    )
+
+                # 인증 성공/실패 여부는 앱 exchange API에서 확인.
+                # 복귀 URI에는 인증 토큰을 넣지 않는다.
+
+                response = redirect(
+
+                    target,
+
+                    code=302,
+
+                )
+
+                callback_path = (
+
+                    "/api/auth/kakao/callback"
+
+                )
+
+                response.delete_cookie(
+
+                    "dcw_ui_" + state,
+
+                    path=callback_path,
+
+                    secure=True,
+
+                    httponly=True,
+
+                    samesite="Lax",
+
+                )
+
+                response.delete_cookie(
+
+                    "dcw_oauth_" + state,
+
+                    path=callback_path,
+
+                    secure=True,
+
+                    httponly=True,
+
+                    samesite="Lax",
+
+                )
+
+                response.headers[
+
+                    "Cache-Control"
+
+                ] = "no-store"
+
+                response.headers[
+
+                    "Referrer-Policy"
+
+                ] = "no-referrer"
+
+                return response
+
+        # 기존 앱 / Google / 일반 브라우저 호환 유지
+
         return message
 
     @app.post('/api/auth/<provider>/exchange')
@@ -149,12 +444,106 @@ def register_oauth(app, db):
             return jsonify(error='잘못된 요청입니다.'), 400
         conn = db()
         row = conn.execute('SELECT proof,status,user_id FROM oauth_pending WHERE state=? AND provider=? AND expires>?',(state,provider,int(time.time()))).fetchone()
-        if not row or not hmac.compare_digest(row['proof'],digest(verifier)):
-            return jsonify(error='로그인 요청이 만료됐습니다.'), 400
-        if row['status'] in ('new','waiting','working'):
-            return jsonify(status='pending')
-        if row['status'] != 'ready':
-            return jsonify(error='이 이메일로 가입한 계정이 있습니다. 기존 방식으로 로그인해 주세요.' if row['status']=='existing' else '소셜 로그인이 취소됐거나 실패했습니다.'), 400
+        # ====================================================
+        # 기존 검증 키 및 만료 검사
+        # ====================================================
+
+        if (
+
+            not row
+
+            or not hmac.compare_digest(
+
+                row["proof"],
+
+                digest(verifier),
+
+            )
+
+        ):
+
+            return jsonify(
+
+                error="로그인 요청이 만료됐습니다.",
+
+                reason="timeout",
+
+            ), 400
+
+        status = row["status"]
+
+        # ====================================================
+        # 인증 대기
+        # ====================================================
+
+        if status in (
+
+            "new",
+
+            "waiting",
+
+            "working",
+
+        ):
+
+            return jsonify(
+
+                status="pending",
+
+            )
+
+        # ====================================================
+        # 카카오 인증 동의 거부
+        # ====================================================
+
+        if (
+
+            provider == "kakao"
+
+            and status == "denied"
+
+        ):
+
+            return jsonify(
+
+                error="카카오 인증 동의를 취소했습니다.",
+
+                reason="denied",
+
+            ), 400
+
+        # ====================================================
+        # 기존 계정 충돌
+        # ====================================================
+
+        if status == "existing":
+
+            return jsonify(
+
+                error=(
+
+                    "이 이메일로 가입한 계정이 있습니다. "
+                    "기존 방식으로 로그인해 주세요."
+
+                ),
+
+                reason="existing",
+
+            ), 400
+
+        # ====================================================
+        # 기타 인증 실패
+        # ====================================================
+
+        if status != "ready":
+
+            return jsonify(
+
+                error="소셜 로그인이 취소됐거나 실패했습니다.",
+
+                reason="failed",
+
+            ), 400
         used = conn.execute("DELETE FROM oauth_pending WHERE state=? AND status='ready' AND expires>?",(state,int(time.time()))).rowcount
         if used != 1:
             conn.rollback()
