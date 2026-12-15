@@ -30,6 +30,37 @@ def register_push(app, db, login_required):
         token_type = 'VARBINARY(512)' if conn.engine == 'mysql' else 'BLOB'
         conn.execute('CREATE TABLE IF NOT EXISTS push_devices (device_token '+token_type+' PRIMARY KEY, session_token VARCHAR(255) NOT NULL, updated BIGINT NOT NULL, FOREIGN KEY(session_token) REFERENCES sessions(token) ON DELETE CASCADE)')
 
+    def send_to_user(conn, user_id, title, body):
+        cfg = credentials()
+        if not cfg:
+            return
+        install_table(conn)
+        tokens = conn.execute('''SELECT d.device_token FROM push_devices d
+            JOIN sessions k ON k.token=d.session_token
+            WHERE k.user_id=? AND d.updated>? ORDER BY d.updated DESC LIMIT 3''',
+            (user_id, int(time.time())-90*86400)).fetchall()
+        if not tokens:
+            return
+        project, creds = cfg
+        with AuthorizedSession(creds, refresh_timeout=4) as http:
+            for row in tokens:
+                token = row['device_token']
+                msg = {'message': {'token': token.decode('ascii'), 'notification': {
+                    'title': title, 'body': body},
+                    'android': {'priority': 'high', 'ttl': '3600s'}}}
+                response = http.post(f'https://fcm.googleapis.com/v1/projects/{project}/messages:send',
+                                     json=msg, timeout=(3,4), max_allowed_time=10)
+                if response.status_code == 404 and any(
+                    item.get('errorCode') == 'UNREGISTERED'
+                    for item in response.json().get('error', {}).get('details', [])
+                ):
+                    conn.execute('DELETE FROM push_devices WHERE device_token=?', (token,))
+                    conn.commit()
+                elif not response.ok:
+                    app.logger.warning('FCM rejected notification (HTTP %s)', response.status_code)
+
+    app.extensions['dutchpay_push_sender'] = send_to_user
+
     @app.post('/api/push/devices')
     @login_required
     def push_device_register():

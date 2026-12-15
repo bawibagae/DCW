@@ -39,6 +39,15 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
 
 
+def push_user_notification(user_id, title, message):
+    sender = app.extensions.get("dutchpay_push_sender")
+    if sender:
+        try:
+            sender(db(), user_id, title, message)
+        except Exception as exc:
+            app.logger.warning("Push delivery failed (%s)", type(exc).__name__)
+
+
 class DatabaseConnection:
     """Small adapter that keeps the application query layer portable."""
     def __init__(self, raw, engine):
@@ -165,6 +174,25 @@ def init_db():
         PRIMARY KEY(user_id, friend_id),
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
         FOREIGN KEY(friend_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS friend_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        requester_id INTEGER NOT NULL,
+        recipient_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        responded_at TEXT,
+        UNIQUE(requester_id, recipient_id),
+        FOREIGN KEY(requester_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY(recipient_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS friend_invites (
+        user_id INTEGER PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS settlements (
@@ -430,32 +458,130 @@ def friends_list():
     return jsonify([dict(r) for r in rows])
 
 
+def _friend_request_create(data):
+    conn = db()
+    requester_id = g.current_user["id"]
+    code = str(data.get("invite_code", "")).strip()
+    value = str(data.get("email_or_name", "")).strip()
+    if code:
+        target = conn.execute("""
+            SELECT u.id,u.name,u.email FROM friend_invites i
+            JOIN users u ON u.id=i.user_id WHERE i.code=?
+        """, (code,)).fetchone()
+    elif value:
+        target = conn.execute("""
+            SELECT id,name,email FROM users
+            WHERE email=? COLLATE NOCASE OR name=? COLLATE NOCASE LIMIT 1
+        """, (value,value)).fetchone()
+    else:
+        return jsonify(error="이메일, 이름 또는 친구 QR 코드가 필요합니다."), 400
+    if not target:
+        return jsonify(error="사용자를 찾을 수 없습니다. QR 코드가 최신인지 확인해 주세요."), 404
+    if target["id"] == requester_id:
+        return jsonify(error="본인은 친구로 추가할 수 없습니다."), 400
+    if conn.execute("SELECT 1 FROM friends WHERE user_id=? AND friend_id=?", (requester_id,target["id"])).fetchone():
+        return jsonify(error="이미 친구로 등록되어 있습니다."), 409
+
+    reciprocal = conn.execute("""
+        SELECT id FROM friend_requests
+        WHERE requester_id=? AND recipient_id=? AND status='pending'
+    """, (target["id"],requester_id)).fetchone()
+    timestamp = now()
+    if reciprocal:
+        conn.execute("UPDATE friend_requests SET status='accepted',responded_at=? WHERE id=?", (timestamp,reciprocal["id"]))
+        conn.execute("INSERT OR IGNORE INTO friends(user_id,friend_id,created_at) VALUES(?,?,?)", (requester_id,target["id"],timestamp))
+        conn.execute("INSERT OR IGNORE INTO friends(user_id,friend_id,created_at) VALUES(?,?,?)", (target["id"],requester_id,timestamp))
+        conn.execute("INSERT INTO notifications(user_id,kind,title,message,created_at) VALUES(?,?,?,?,?)",
+                     (target["id"],"friend_request_accepted","친구 요청을 수락했습니다",f"{g.current_user['name']}님과 친구가 되었습니다.",timestamp))
+        conn.commit()
+        push_user_notification(target["id"], "친구 요청을 수락했습니다", f"{g.current_user['name']}님과 친구가 되었습니다.")
+        return jsonify({"id":target["id"],"name":target["name"],"email":target["email"],"status":"accepted"}), 200
+
+    old = conn.execute("SELECT id FROM friend_requests WHERE requester_id=? AND recipient_id=?", (requester_id,target["id"])).fetchone()
+    if old:
+        conn.execute("UPDATE friend_requests SET status='pending',created_at=?,responded_at=NULL WHERE id=?", (timestamp,old["id"]))
+        request_id = old["id"]
+    else:
+        request_id = conn.execute("""
+            INSERT INTO friend_requests(requester_id,recipient_id,status,created_at)
+            VALUES(?,?,'pending',?)
+        """, (requester_id,target["id"],timestamp)).lastrowid
+    conn.execute("""
+        INSERT INTO notifications(user_id,kind,title,message,created_at)
+        VALUES(?,?,?,?,?)
+    """, (target["id"],"friend_request","새 친구 요청",f"{g.current_user['name']}님이 친구 요청을 보냈습니다.",timestamp))
+    conn.commit()
+    push_user_notification(target["id"], "새 친구 요청", f"{g.current_user['name']}님이 친구 요청을 보냈습니다.")
+    return jsonify({"id":request_id,"name":target["name"],"email":target["email"],"status":"pending"}), 201
+
+
 @app.route("/api/friends/add", methods=["POST"])
+@app.route("/api/friends/requests", methods=["POST"])
 @login_required
 def friends_add():
-    data = request.get_json(silent=True) or {}
-    value = str(data.get("email_or_name", "")).strip()
-    if not value:
-        return jsonify({"error": "친구의 이메일 또는 이름을 입력해 주세요."}), 400
+    return _friend_request_create(request.get_json(silent=True) or {})
 
-    friend = db().execute("""
-        SELECT * FROM users
-        WHERE email = ? COLLATE NOCASE OR name = ? COLLATE NOCASE
-        LIMIT 1
-    """, (value, value)).fetchone()
 
-    if not friend:
-        return jsonify({"error": "가입된 사용자를 찾을 수 없습니다."}), 404
-    if friend["id"] == g.current_user["id"]:
-        return jsonify({"error": "본인은 친구로 추가할 수 없습니다."}), 400
-
+@app.route("/api/friends/invite", methods=["GET"])
+@login_required
+def friends_invite():
     conn = db()
-    conn.execute("INSERT OR IGNORE INTO friends(user_id,friend_id,created_at) VALUES(?,?,?)",
-                 (g.current_user["id"], friend["id"], now()))
-    conn.execute("INSERT OR IGNORE INTO friends(user_id,friend_id,created_at) VALUES(?,?,?)",
-                 (friend["id"], g.current_user["id"], now()))
+    user_id = g.current_user["id"]
+    invite = conn.execute("SELECT code FROM friend_invites WHERE user_id=?", (user_id,)).fetchone()
+    if not invite:
+        code = secrets.token_urlsafe(24)
+        conn.execute("INSERT INTO friend_invites(user_id,code,created_at) VALUES(?,?,?)", (user_id,code,now()))
+        conn.commit()
+    else:
+        code = invite["code"]
+    return jsonify({"code":code,"qr_value":"dutchpay://friend?code="+urllib.parse.quote(code,safe="")})
+
+
+@app.route("/api/friends/requests", methods=["GET"])
+@login_required
+def friends_requests_list():
+    uid = g.current_user["id"]
+    incoming = db().execute("""
+        SELECT r.id,r.created_at,u.id AS user_id,u.name,u.email
+        FROM friend_requests r JOIN users u ON u.id=r.requester_id
+        WHERE r.recipient_id=? AND r.status='pending' ORDER BY r.id DESC
+    """, (uid,)).fetchall()
+    outgoing = db().execute("""
+        SELECT r.id,r.created_at,u.id AS user_id,u.name,u.email
+        FROM friend_requests r JOIN users u ON u.id=r.recipient_id
+        WHERE r.requester_id=? AND r.status='pending' ORDER BY r.id DESC
+    """, (uid,)).fetchall()
+    return jsonify({"incoming":[dict(r) for r in incoming],"outgoing":[dict(r) for r in outgoing]})
+
+
+@app.route("/api/friends/requests/<int:request_id>", methods=["POST"])
+@login_required
+def friends_request_respond(request_id):
+    action = str((request.get_json(silent=True) or {}).get("action", "")).strip().lower()
+    if action not in ("accept", "decline"):
+        return jsonify(error="요청을 수락하거나 거절해 주세요."), 400
+    conn = db()
+    item = conn.execute("""
+        SELECT r.id,r.requester_id,r.recipient_id
+        FROM friend_requests r
+        WHERE r.id=? AND r.recipient_id=? AND r.status='pending'
+    """, (request_id,g.current_user["id"])).fetchone()
+    if not item:
+        return jsonify(error="대기 중인 친구 요청을 찾을 수 없습니다."), 404
+    timestamp = now()
+    status = "accepted" if action == "accept" else "declined"
+    conn.execute("UPDATE friend_requests SET status=?,responded_at=? WHERE id=?", (status,timestamp,request_id))
+    if action == "accept":
+        conn.execute("INSERT OR IGNORE INTO friends(user_id,friend_id,created_at) VALUES(?,?,?)", (item["requester_id"],item["recipient_id"],timestamp))
+        conn.execute("INSERT OR IGNORE INTO friends(user_id,friend_id,created_at) VALUES(?,?,?)", (item["recipient_id"],item["requester_id"],timestamp))
+        conn.execute("""
+            INSERT INTO notifications(user_id,kind,title,message,created_at)
+            VALUES(?,?,?,?,?)
+        """, (item["requester_id"],"friend_request_accepted","친구 요청을 수락했습니다",f"{g.current_user['name']}님과 친구가 되었습니다.",timestamp))
     conn.commit()
-    return jsonify({"id": friend["id"], "name": friend["name"], "email": friend["email"]}), 201
+    if action == "accept":
+        push_user_notification(item["requester_id"], "친구 요청을 수락했습니다", f"{g.current_user['name']}님과 친구가 되었습니다.")
+    return jsonify({"ok":True,"status":status})
 
 
 @app.route("/api/settlements", methods=["POST"])
@@ -538,6 +664,7 @@ def create_settlement():
             json.dumps(receipt.get("items", []), ensure_ascii=False),
         ))
 
+    push_targets = []
     for p in participants:
         name = str(p.get("name", "")).strip()
         amount = int(p.get("amount", 0))
@@ -550,14 +677,16 @@ def create_settlement():
             """, (settlement_id, user_id, name, amount))
 
             if user_id:
+                notification_message = f"{g.current_user['name']}님이 {amount:,}원 정산을 요청했습니다."
                 conn.execute("""
                     INSERT INTO notifications(user_id,kind,title,message,settlement_id,created_at)
                     VALUES(?,?,?,?,?,?)
                 """, (
                     user_id, "settlement_request", "새 정산 요청",
-                    f"{g.current_user['name']}님이 {amount:,}원 정산을 요청했습니다.",
+                    notification_message,
                     settlement_id, now()
                 ))
+                push_targets.append((user_id, notification_message))
 
     if request_id:
         conn.execute("INSERT INTO settlement_requests(owner_id,request_id,settlement_id) VALUES(?,?,?)", (owner_id, request_id, settlement_id))
@@ -565,6 +694,8 @@ def create_settlement():
     if payload is None:
         raise RuntimeError("정산 결과를 생성하지 못했습니다.")
     conn.commit()
+    for recipient_id, message in push_targets:
+        push_user_notification(recipient_id, "새 정산 요청", message)
     payload["share_url"] = WEB_URL + "?token=" + public_token + "&api=" + urllib.parse.quote(API_BASE_URL, safe="")
     return jsonify(payload), 201
 
@@ -964,6 +1095,21 @@ def notification_read(notification_id):
     """, (notification_id, g.current_user["id"]))
     db().commit()
     return jsonify({"ok": True})
+
+
+@app.route("/api/notifications/read-all", methods=["POST"])
+@login_required
+def notifications_read_all():
+    db().execute("UPDATE notifications SET `read`=1 WHERE user_id=?", (g.current_user["id"],))
+    db().commit()
+    return jsonify({"ok": True})
+
+
+try:
+    from push_routes import register_push
+    register_push(app, db, login_required)
+except Exception as exc:
+    app.logger.warning("Push notifications unavailable (%s)", type(exc).__name__)
 
 
 if __name__ == "__main__":

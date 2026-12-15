@@ -14,6 +14,7 @@ import certifi
 import uuid
 import requests
 import sys
+import qrcode
 from functools import lru_cache
 from dcw_kakao import KakaoLoginFlow
 
@@ -124,6 +125,7 @@ SESSION_STATE = {
     "history": [],
     "receipts": [],
     "friends": [],
+    "friend_requests": {"incoming": [], "outgoing": []},
     "notifications": [],
 }
 
@@ -227,16 +229,17 @@ _Builder.load_string("""
 """)
 
 # Shared palette for account, receipt and settlement views.
-COLOR_BG = get_color_from_hex('#F3F6FC')
+# Restrained, product-focused colors
+COLOR_BG = get_color_from_hex('#F5F6F5')
 COLOR_SURFACE = (1, 1, 1, 1)
-COLOR_PRIMARY = get_color_from_hex('#145BDD')
-COLOR_PRIMARY_DARK = get_color_from_hex('#0B409F')
-COLOR_PRIMARY_LIGHT = COLOR_SURFACE_BLUE = get_color_from_hex('#E5EFFF')
-COLOR_TEXT = get_color_from_hex('#122342')
-COLOR_HINT = COLOR_MUTED = get_color_from_hex('#536582')
-COLOR_INPUT_BORDER = get_color_from_hex('#B3C5E3')
-COLOR_BORDER = get_color_from_hex('#D4DFF0')
-COLOR_SUCCESS = get_color_from_hex('#09735B')
+COLOR_PRIMARY = get_color_from_hex('#35645A')
+COLOR_PRIMARY_DARK = get_color_from_hex('#284D45')
+COLOR_PRIMARY_LIGHT = COLOR_SURFACE_BLUE = get_color_from_hex('#EAF1EE')
+COLOR_TEXT = get_color_from_hex('#20282D')
+COLOR_HINT = COLOR_MUTED = get_color_from_hex('#727B80')
+COLOR_INPUT_BORDER = get_color_from_hex('#D2D8D8')
+COLOR_BORDER = get_color_from_hex('#E3E7E6')
+COLOR_SUCCESS = get_color_from_hex('#2F7654')
 
 def make_label(text="", font_size=16, bold=False, **kwargs):
     color = kwargs.pop("color", COLOR_TEXT)
@@ -251,7 +254,7 @@ def make_label(text="", font_size=16, bold=False, **kwargs):
 
 class SoftButton(Button):
     """Shared button surface with role-aware colors and restrained press feedback."""
-    def __init__(self, tone, radius=12, role="secondary", **kwargs):
+    def __init__(self, tone, radius=8, role="secondary", **kwargs):
         self.role = role
         self.corner_dp = radius
         self._base_tone = tone
@@ -286,6 +289,7 @@ class SoftButton(Button):
 
 
 def make_button(text="",bold=False,**kwargs):
+    kwargs.setdefault("radius", 8)
     kwargs.setdefault("size_hint_y", None)
     kwargs.setdefault("height", dp(50))
     return SoftButton(COLOR_SURFACE, role="secondary", text=text, font_name=FONT_BOLD if bold else FONT_REGULAR,
@@ -293,17 +297,18 @@ def make_button(text="",bold=False,**kwargs):
 
 
 def make_ghost_button(text="", bold=False, **kwargs):
+    kwargs.setdefault("radius", 4)
     kwargs.setdefault("size_hint_y", None)
     kwargs.setdefault("height", dp(44))
     kwargs.setdefault("font_name", FONT_BOLD if bold else FONT_REGULAR)
     kwargs.setdefault("font_size", dp(14))
     kwargs.setdefault("color", COLOR_MUTED)
-    return SoftButton((0, 0, 0, 0), role="ghost", radius=10, text=text, **kwargs)
+    return SoftButton((0, 0, 0, 0), role="ghost", text=text, **kwargs)
 
 
 def make_header_button(text="", bold=False, width=None):
     """헤더 전용 compact 버튼."""
-    return SoftButton(COLOR_PRIMARY_LIGHT, role="compact", radius=10, text=text,
+    return SoftButton(COLOR_PRIMARY_LIGHT, role="compact", radius=6, text=text,
                       font_name=FONT_BOLD if bold else FONT_REGULAR,
                       font_size=dp(13), color=COLOR_PRIMARY,
                       size_hint=(None, None), width=width or dp(60), height=dp(36),
@@ -312,8 +317,9 @@ def make_header_button(text="", bold=False, width=None):
 
 def make_primary_button(text="",**kwargs):
     kwargs.setdefault("size_hint_y", None)
-    kwargs.setdefault("height", dp(54))
-    return SoftButton(COLOR_PRIMARY, role="primary", text=text,font_name=FONT_BOLD,font_size=dp(16),color=(1,1,1,1),**kwargs)
+    kwargs.setdefault("height", dp(50))
+    kwargs.setdefault("radius", 8)
+    return SoftButton(COLOR_PRIMARY, role="primary", text=text,font_name=FONT_BOLD,font_size=dp(15),color=(1,1,1,1),**kwargs)
 
 
 class ModernTextInput(TextInput):
@@ -326,14 +332,14 @@ class ModernTextInput(TextInput):
         self.background_active = ""
         self.cursor_color = COLOR_PRIMARY
         self.hint_text_color = COLOR_HINT
-        self.padding = [dp(15), dp(15), dp(15), dp(15)]
+        self.padding = [dp(13), dp(12), dp(13), dp(12)]
         self.use_handles = True
         self.write_tab = False
 
         with self.canvas.before:
             Color(*COLOR_SURFACE)
             self.bg_rect = RoundedRectangle(radius=[dp(10)])
-            self.halo_color=Color(1,.85,.05,0)
+            self.halo_color=Color(*COLOR_PRIMARY[:3],0)
             self.halo=Line(width=dp(2))
             self.border_color=Color(*COLOR_INPUT_BORDER)
             self.border_line=Line(width=dp(1))
@@ -343,7 +349,7 @@ class ModernTextInput(TextInput):
     def update_canvas(self,*args):
         x,y=self.pos; w,h=self.size
         self.bg_rect.pos=self.pos; self.bg_rect.size=self.size
-        self.halo_color.rgba=(*COLOR_PRIMARY[:3], .22 if self.focus else 0)
+        self.halo_color.rgba=(*COLOR_PRIMARY[:3], .08 if self.focus else 0)
         self.halo.rounded_rectangle=(x,y,w,h,dp(10))
         inset=dp(3) if self.focus else 0
         self.border_color.rgba=COLOR_PRIMARY if self.focus else COLOR_INPUT_BORDER
@@ -358,19 +364,23 @@ def action_bar(**kwargs):
     return ref_box(COLOR_SURFACE, 12, **kwargs)
 
 class Card(BoxLayout):
-    """Receipt with a perforation rule."""
+    """Flat, lightly outlined surface for lists and receipt groups."""
     def __init__(self, **kw):
-        kw.setdefault('orientation','vertical'); kw.setdefault('spacing',dp(8)); kw.setdefault('padding',dp(16))
+        kw.setdefault('orientation', 'vertical')
+        kw.setdefault('spacing', dp(8))
+        kw.setdefault('padding', dp(12))
         super().__init__(**kw)
         with self.canvas.before:
-            Color(.04,.16,.2,.12); self.shadow=RoundedRectangle(radius=[dp(8)])
-            Color(*COLOR_SURFACE); self.paper=RoundedRectangle(radius=[dp(8)])
-            Color(*COLOR_BORDER); self.rule=Line(dash_length=dp(4),dash_offset=dp(3))
-        self.bind(pos=self._paper,size=self._paper); self._paper()
-    def _paper(self,*_):
-        self.shadow.pos=(self.x,self.y-dp(2)); self.shadow.size=self.size
-        self.paper.pos=self.pos; self.paper.size=self.size
-        self.rule.points=(self.x+dp(12),self.y+dp(7),self.right-dp(12),self.y+dp(7))
+            Color(*COLOR_SURFACE)
+            self.paper = RoundedRectangle(radius=[dp(8)])
+            Color(*COLOR_BORDER)
+            self.outline = Line(rounded_rectangle=(0, 0, 0, 0, dp(8)), width=dp(.8))
+        self.bind(pos=self._draw_surface, size=self._draw_surface)
+        self._draw_surface()
+    def _draw_surface(self, *_):
+        self.paper.pos = self.pos
+        self.paper.size = self.size
+        self.outline.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(8))
 
 class KoreanSpinnerOption(SpinnerOption):
     def __init__(self, **kwargs):
@@ -473,45 +483,57 @@ def show_toast(message):
 
 
 def add_logo_header(screen):
-    header = BoxLayout(orientation="horizontal", size_hint_y=None,
-                       height=dp(44), spacing=dp(6))
-    logo = SoftButton(COLOR_PRIMARY_DARK, radius=8, text="DutchPay",
-                      font_name=FONT_BOLD, font_size=dp(13),
-                      color=(1, 1, 1, 1), size_hint=(None, None),
-                      width=dp(104), height=dp(36), pos_hint={"center_y": .5})
-    def home(*_):
-        if screen.manager:
-            screen.manager.transition.direction = "right"
-            screen.manager.current = "home"
-    logo.bind(on_release=home)
-    header.add_widget(logo)
+    header = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(42), spacing=dp(8))
+    mark = ref_box(COLOR_PRIMARY, 5, size_hint=(None, None), size=(dp(27), dp(27)), padding=0)
+    mark.add_widget(make_label("d", 15, True, color=COLOR_SURFACE, halign="center", valign="middle"))
+    header.add_widget(mark)
+    wordmark = make_label("dutchpay", 16, True, color=COLOR_TEXT, halign="left")
+    wordmark.bind(size=lambda w, v: setattr(w, "text_size", v))
+    header.add_widget(wordmark)
     header.add_widget(Widget())
     if screen.name != "home":
-        button = make_header_button("홈", width=dp(44))
-        button.bind(on_release=home)
+        button = make_header_button("홈", width=dp(46))
+        button.bind(on_release=lambda *_: setattr(screen.manager, "current", "home"))
         header.add_widget(button)
-    user = make_header_button("로그인", bold=True, width=dp(78))
-    def refresh(*_):
-        user.text = "마이페이지" if SESSION_STATE["current_user"] else "로그인"
-    refresh()
-    user.bind(on_release=lambda *_: setattr(screen.manager, "current",
-              "mypage" if SESSION_STATE["current_user"] else "login"))
-    header.add_widget(user)
     return header
 
 
 def add_page_layout():
-    return ref_box(COLOR_BG, padding=[dp(16), dp(12)], spacing=dp(10))
+    return ref_box(COLOR_BG, padding=(dp(16), dp(8)), spacing=dp(8))
 
 
 def studio_heading(kicker, title):
-    band = BoxLayout(orientation='vertical', size_hint_y=None, height=dp(58))
-    for text, size, tone, height in [(kicker, 11, COLOR_PRIMARY, 20), (title, 24, COLOR_TEXT, 38)]:
-        label = make_label(text, size, True, color=tone, halign='left', valign='middle',
-                           height=dp(height), size_hint_y=None)
-        label.bind(size=lambda w,v: setattr(w, 'text_size', v))
-        band.add_widget(label)
-    return band
+    label = make_label(title, 22, True, color=COLOR_TEXT, size_hint_y=None,
+                       height=dp(38), halign="left", valign="middle")
+    label.bind(size=lambda w, v: setattr(w, "text_size", v))
+    return label
+
+
+def app_bottom_nav(parent, active, screen):
+    rule = Widget(size_hint_y=None, height=dp(1))
+    with rule.canvas:
+        Color(*COLOR_BORDER)
+        line = Rectangle()
+    def redraw(*_):
+        line.pos = rule.pos
+        line.size = (rule.width, dp(1))
+    rule.bind(pos=redraw, size=redraw)
+    redraw()
+    parent.add_widget(rule)
+    row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(54), spacing=0)
+    for destination, title in (("home", "홈"), ("history", "내역"), ("friends", "친구"), ("mypage", "내 정보")):
+        selected = destination == active
+        button = SoftButton((0, 0, 0, 0), radius=0, role="ghost", text=title,
+                            font_name=FONT_BOLD if selected else FONT_REGULAR,
+                            font_size=dp(12), color=COLOR_PRIMARY if selected else COLOR_MUTED,
+                            size_hint=(1, None), height=dp(52))
+        button.bind(on_release=lambda *_args, where=destination:
+                    setattr(screen.manager, "current", where)
+                    if SESSION_STATE.get("current_user")
+                    else setattr(screen.manager, "current", "login"))
+        row.add_widget(button)
+    parent.add_widget(row)
+
 
 def ui_action(box, text, handler, primary=False):
     btn = (make_primary_button if primary else make_button)(text, size_hint_y=None, height=dp(48))
@@ -556,7 +578,8 @@ def ref_gap(box, height):
 
 
 def ref_button(box,text,callback,tone=REF_BLUE,ink=REF_WHITE,height=50,radius=8,**kwargs):
-    button=SoftButton(tone,role='primary',radius=radius,text=text,font_name=FONT_BOLD,
+    role = kwargs.pop("role", "primary" if tone == REF_BLUE else "secondary")
+    button=SoftButton(tone,role=role,radius=radius,text=text,font_name=FONT_BOLD,
                       font_size=dp(14),color=ink,size_hint_y=None,height=dp(height),**kwargs)
     button.bind(on_release=callback)
     box.add_widget(button)
@@ -575,21 +598,22 @@ def ref_header(box,title,back=None,end=''):
 
 
 def ref_logo(box):
-    from kivy.uix.image import Image
-    row=BoxLayout(size_hint_y=None,height=dp(44),spacing=dp(8))
-    row.add_widget(Image(source=os.path.join(BASE_DIR,'assets','DCW_logo.png'),size_hint_x=None,width=dp(32),fit_mode='contain'))
-    text=make_label('DutchPay',18,True,color=REF_BLUE,halign='left',valign='middle')
-    text.bind(size=lambda w,v:setattr(w,'text_size',v))
-    row.add_widget(text)
+    row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(8))
+    mark = ref_box(COLOR_PRIMARY, 5, size_hint=(None, None), size=(dp(25), dp(25)), padding=0)
+    mark.add_widget(make_label("d", 14, True, color=REF_WHITE, halign="center", valign="middle"))
+    row.add_widget(mark)
+    wordmark = make_label("dutchpay", 16, True, color=REF_INK, halign="left", valign="middle")
+    wordmark.bind(size=lambda w, v: setattr(w, "text_size", v))
+    row.add_widget(wordmark)
     box.add_widget(row)
+    return row
 
 
 def ref_field(box, title, hint, **kwargs):
-    ref_label(box,title,12,True)
-    widget=TextInput(hint_text=hint,font_name=FONT_REGULAR,font_size=dp(14),
-        background_normal='',background_active='',background_color=COLOR_BG,
-        foreground_color=REF_INK,hint_text_color=REF_MUTED,cursor_color=REF_BLUE,
-        multiline=False,write_tab=False,padding=(dp(12),dp(11)),size_hint_y=None,height=dp(48),**kwargs)
+    ref_label(box, title, 12, True)
+    widget = make_text_input(hint_text=hint, font_size=dp(14),
+        foreground_color=REF_INK, hint_text_color=REF_MUTED, cursor_color=REF_BLUE,
+        multiline=False, write_tab=False, size_hint_y=None, height=dp(48), **kwargs)
     box.add_widget(widget)
     return widget
 
@@ -608,7 +632,7 @@ def ref_doc(box,heading,body,title=None,version=None):
 
 
 def ref_panel(box,tone=REF_WHITE):
-    panel=ref_box(tone,12,size_hint_y=None,padding=dp(16),spacing=dp(5))
+    panel=ref_box(tone,8,size_hint_y=None,padding=dp(14),spacing=dp(4))
     panel.bind(minimum_height=panel.setter('height'))
     box.add_widget(panel)
     return panel
@@ -622,45 +646,36 @@ def ref_money(value):
 
 
 class LandingScreen(Screen):
-    def on_enter(self):
-        self.page = 0
+    def on_enter(self, *_):
         self.render()
-        self._slide_timer = Clock.schedule_interval(self.advance, 4)
 
     def render(self):
-        from kivy.uix.image import Image
         self.clear_widgets()
-        title,body=(('영수증 한 장으로 시작해요','사진을 올려 메뉴와 금액을 확인해요.'),
-                    ('먹은 양만큼 나눠요','메뉴마다 각자 먹은 수량을 골라요.'),
-                    ('정산 링크를 보내요','각자 낼 금액을 확인하고 링크를 공유해요.'))[self.page]
-        shell=ref_box()
-        hero=ref_box(REF_WHITE,padding=(dp(22),dp(14)))
-        hero.add_widget(Image(source=os.path.join(BASE_DIR,'assets',f'onboarding_{self.page+1}.png'),fit_mode='contain'))
-        shell.add_widget(hero)
-        lower=ref_box(padding=(dp(18),dp(9),dp(18),dp(22)),spacing=dp(7),size_hint_y=None)
-        lower.bind(minimum_height=lower.setter('height'))
-        ref_label(lower,'  '.join('●' if i==self.page else '○' for i in range(3)),11,align='center',color=REF_BLUE)
-        ref_label(lower,title,24,True,align='center',min_height=31)
-        ref_label(lower,body,14,align='center',color=REF_MUTED,min_height=30)
-        ref_button(lower,'시작하기',self.start,REF_BLUE,height=52,radius=8)
-        shell.add_widget(lower)
-        self.add_widget(shell)
-
-    def advance(self,*_):
-        if not self.manager or self.manager.current != self.name:
-            return False
-        if self.page >= 2:
-            self.start()
-            return False
-        self.page += 1
-        self.render()
-        return True
-
-    def on_pre_leave(self,*_):
-        event = getattr(self,'_slide_timer',None)
-        if event is not None:
-            event.cancel()
-            self._slide_timer = None
+        page = ref_box(COLOR_BG, padding=(dp(22), dp(14)), spacing=dp(12))
+        ref_logo(page)
+        page.add_widget(Widget(size_hint_y=None, height=dp(34)))
+        ref_label(page, "영수증 한 장으로\n정산을 끝내세요", 27, True,
+                  min_height=82)
+        ref_label(page, "영수증을 읽고, 먹은 메뉴를 나누고,\n각자 낼 금액을 링크로 공유해요.",
+                  15, color=COLOR_MUTED, min_height=52)
+        preview = ref_box(COLOR_SURFACE, 8, padding=(dp(16), dp(9)), spacing=dp(5),
+                          size_hint_y=None, height=dp(142))
+        ref_label(preview, "저녁 모임", 14, True)
+        row1 = BoxLayout(size_hint_y=None, height=dp(27))
+        ref_label(row1, "삼겹살 외 3개", 13, color=COLOR_MUTED)
+        ref_label(row1, "46,000원", 13, True, align="right")
+        preview.add_widget(row1)
+        row2 = BoxLayout(size_hint_y=None, height=dp(27))
+        ref_label(row2, "3명이 나누면", 13, color=COLOR_MUTED)
+        ref_label(row2, "1인 15,334원", 13, True, align="right", color=COLOR_PRIMARY)
+        preview.add_widget(row2)
+        page.add_widget(preview)
+        page.add_widget(Widget())
+        ref_button(page, "시작하기", self.start, REF_BLUE, REF_WHITE, height=50, radius=8)
+        ref_button(page, "이미 계정이 있어요 · 로그인",
+                   lambda *_: setattr(self.manager, "current", "login"),
+                   REF_CANVAS, REF_MUTED, height=42, radius=6)
+        self.add_widget(page)
 
     def start(self, *_):
         if SESSION_STATE.get("current_user"):
@@ -674,168 +689,81 @@ class LandingScreen(Screen):
 # ============================================================
 class HomeScreen(Screen):
     def on_enter(self, *_):
-        user = SESSION_STATE.get('current_user') or {}
-        if not self.children:
-            shell = add_page_layout()
-            top = BoxLayout(size_hint_y=None, height=dp(48))
-            ref_logo(top)
-            ref_button(top, '알림', lambda *_: self.go('notifications'), REF_WHITE, REF_BLUE,
-                       height=44, size_hint_x=None, width=dp(62))
-            shell.add_widget(top)
-            body = ui_scroll(shell)
-            self.greeting = ref_label(body, '', 21, True)
-            ticket = ref_box(REF_WHITE, 12, size_hint_y=None, padding=dp(18), spacing=dp(7))
-            ticket.bind(minimum_height=ticket.setter('height'))
-            self.count = ref_label(ticket, '', 14, True, color=REF_MUTED)
-            self.balance = ref_label(ticket, '', 30, True, color=REF_INK)
-            rule = Widget(size_hint_y=None, height=dp(12))
-            with rule.canvas:
-                Color(*COLOR_INPUT_BORDER)
-                line = Line(dash_length=dp(5), dash_offset=dp(4))
-            def redraw(w,*_):
-                line.points=(w.x,w.center_y,w.right,w.center_y)
-            rule.bind(size=redraw,pos=redraw)
-            ticket.add_widget(rule)
-            ref_button(ticket, '영수증으로 새 정산', self.start_new_settlement)
-            body.add_widget(ticket)
-            row = BoxLayout(size_hint_y=None, height=dp(46))
-            ref_label(row, '최근 정산', 18, True, min_height=46)
-            ref_button(row, '새로고침', self.refresh, REF_PALE, REF_BLUE, height=44,
-                       size_hint_x=None, width=dp(90))
-            body.add_widget(row)
-            self.recent = ref_panel(body)
-            ref_button(body, '정산 방법 보기', lambda *_: open_guide(self), REF_CANVAS, REF_MUTED)
-            # ================================================
-            # 하단 내비게이션
-            # Android 시스템 영역은 Safe Area에서 처리하고
-            # 여기서는 앱 내부 디자인 여백만 적용한다.
-            # ================================================
-
-            nav = ref_box(
-
-                REF_WHITE,
-
-                radius=16,
-
-                orientation="horizontal",
-
-                size_hint_y=None,
-
-                height=dp(68),
-
-                padding=(
-
-                    dp(6),
-
-                    dp(8),
-
-                    dp(6),
-
-                    dp(8),
-
-                ),
-
-                spacing=dp(5),
-
-            )
-
-            nav_items = (
-
-                ("친구", "friends"),
-
-                ("전체 내역", "history"),
-
-                ("내 정보", "mypage"),
-
-            )
-
-            for label, dest in nav_items:
-
-                nav_button = SoftButton(
-
-                    REF_WHITE,
-
-                    role="ghost",
-
-                    radius=10,
-
-                    text=label,
-
-                    font_name=FONT_BOLD,
-
-                    font_size=dp(14),
-
-                    color=REF_INK,
-
-                    size_hint=(1, None),
-
-                    height=dp(52),
-
-                    halign="center",
-
-                    valign="middle",
-
-                    shorten=True,
-
-                    shorten_from="right",
-
-                    max_lines=1,
-
-                )
-
-                nav_button.bind(
-
-                    size=lambda widget, value: setattr(
-
-                        widget,
-
-                        "text_size",
-
-                        (
-
-                            max(
-
-                                dp(1),
-
-                                value[0] - dp(6),
-
-                            ),
-
-                            value[1],
-
-                        ),
-
-                    )
-
-                )
-
-                nav_button.bind(
-
-                    on_release=lambda _button, d=dest:
-                        self.go(d)
-
-                )
-
-                nav.add_widget(nav_button)
-
-            shell.add_widget(nav)
-            self.add_widget(shell)
-        self.greeting.text = str(user.get('name') or '더치페이') + '님, 안녕하세요'
+        user = SESSION_STATE.get("current_user") or {}
+        self.clear_widgets()
+        shell = ref_box(COLOR_BG, padding=(dp(18), dp(8)), spacing=dp(8))
+        head = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(8))
+        ref_logo(head)
+        head.add_widget(Widget())
+        action = make_header_button("알림", width=dp(76))
+        self.notification_button = action
+        unread = sum(not bool(n.get("read")) for n in SESSION_STATE.get("notifications", []))
+        action.text = f"알림 {unread}" if unread else "알림"
+        action.bind(on_release=lambda *_: self.go("notifications"))
+        head.add_widget(action)
+        shell.add_widget(head)
+        body = ui_scroll(shell)
+        ref_gap(body, 8)
+        self.greeting = ref_label(body, "", 22, True, min_height=34)
+        ref_label(body, "오늘의 모임 정산을 간단하게 정리해 보세요.", 13,
+                  color=COLOR_MUTED, min_height=24)
+        ref_gap(body, 12)
+        feature = ref_box(COLOR_SURFACE, 8, size_hint_y=None,
+                          padding=(dp(16), dp(12)), spacing=dp(5))
+        feature.bind(minimum_height=feature.setter("height"))
+        ref_label(feature, "새 정산", 16, True)
+        ref_label(feature, "영수증을 추가하고 메뉴별로 금액을 나눠요.", 13,
+                  color=COLOR_MUTED, min_height=27)
+        ref_button(feature, "영수증 추가", self.start_new_settlement,
+                   REF_BLUE, REF_WHITE, height=48, radius=8)
+        body.add_widget(feature)
+        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        ref_label(row, "최근 정산", 17, True, min_height=40)
+        row.add_widget(Widget())
+        refresh = make_ghost_button("새로고침", size_hint=(None, None), width=dp(68), height=dp(36))
+        refresh.bind(on_release=self.refresh)
+        row.add_widget(refresh)
+        body.add_widget(row)
+        self.recent = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
+        self.recent.bind(minimum_height=self.recent.setter("height"))
+        body.add_widget(self.recent)
+        help_row = BoxLayout(size_hint_y=None, height=dp(42))
+        ref_button(help_row, "정산 방법 보기", lambda *_: open_guide(self),
+                   REF_CANVAS, REF_MUTED, height=38, radius=6)
+        body.add_widget(help_row)
+        app_bottom_nav(shell, "home", self)
+        self.add_widget(shell)
+        self.greeting.text = f"{user.get('name') or '안녕하세요'}님"
         self.update_history()
 
     def go(self, name):
-        self.manager.current = name if SESSION_STATE.get('current_user') else 'login'
+        self.manager.current = name if SESSION_STATE.get("current_user") else "login"
 
     def update_history(self):
-        rows = SESSION_STATE['history'][:50]
-        self.count.text = f'최근 정산 {len(rows)}건 합계'
-        self.balance.text = ref_money(sum(int(r.get('total') or 0) for r in rows))
+        if not hasattr(self, "recent"):
+            return
         self.recent.clear_widgets()
+        rows = SESSION_STATE.get("history", [])[:3]
         if not rows:
-            ref_label(self.recent, '첫 영수증을 추가하면 여기에 정산 내역이 보여요.', 14, color=REF_MUTED)
-        for item in rows[:3]:
-            ref_label(self.recent, '{}   ·   영수증 {}장'.format(item.get('date',''),item.get('count',0)), 13, color=REF_MUTED)
-            ref_label(self.recent, ref_money(item.get('total')), 19, True, min_height=34)
+            empty = ref_box(COLOR_SURFACE, 8, padding=(dp(14), dp(13)),
+                            size_hint_y=None, height=dp(74))
+            ref_label(empty, "아직 정산 내역이 없어요.", 14, True)
+            ref_label(empty, "영수증을 추가하면 내역을 볼 수 있어요.", 12, color=COLOR_MUTED)
+            self.recent.add_widget(empty)
+            return
+        for item in rows:
+            card = Card(orientation="horizontal", size_hint_y=None, height=dp(67),
+                        spacing=dp(10), padding=(dp(12), dp(8)))
+            details = BoxLayout(orientation="vertical", spacing=dp(3))
+            date = str(item.get("date") or "날짜 없음")[:10].replace("-", ".")
+            ref_label(details, date, 12, color=COLOR_MUTED, min_height=18)
+            ref_label(details, f"영수증 {item.get('count', 0)}장", 14, True, min_height=22)
+            card.add_widget(details)
+            amount = make_label(ref_money(item.get("total")), 15, True,
+                                color=COLOR_TEXT, size_hint_x=None, width=dp(105),
+                                halign="right", valign="middle")
+            card.add_widget(amount)
+            self.recent.add_widget(card)
 
     def refresh(self, *_):
         load_history_from_server()
@@ -844,7 +772,6 @@ class HomeScreen(Screen):
     def start_new_settlement(self, *_):
         SESSION_STATE["receipts"] = []
         self.manager.current = "camera"
-
 
 # ============================================================
 # LOGIN / SIGNUP
@@ -906,7 +833,7 @@ def social_provider_button(
 
         role="secondary" if is_google else "primary",
 
-        radius=12,
+        radius=8,
 
         text="",
 
@@ -1263,430 +1190,50 @@ class LoginScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-
         self.clear_widgets()
-
-        # ====================================================
-        # 로그인 화면 기본 레이아웃
-        # ====================================================
-
-        shell = ref_box(
-
-            REF_WHITE,
-
-            padding=(
-
-                dp(20),
-
-                dp(12),
-
-                dp(20),
-
-                dp(12),
-
-            ),
-
-        )
-
-        # ====================================================
-        # 작은 화면에서도 하단까지 스크롤 가능
-        # ====================================================
-
+        shell = ref_box(COLOR_BG, padding=(dp(20), dp(12)))
         main = ui_scroll(shell)
-
-        main.spacing = dp(7)
-
-        # ====================================================
-        # 앱 로고
-        # ====================================================
-
+        main.spacing = dp(9)
         ref_logo(main)
-
-        ref_gap(main, 22)
-
-        # ====================================================
-        # 로그인 제목
-        # ====================================================
-
-        ref_label(
-
-            main,
-
-            "더치페이 로그인",
-
-            24,
-
-            True,
-
-            align="center",
-
-            min_height=44,
-
-        )
-
         ref_gap(main, 12)
-
-        # ====================================================
-        # 이메일 입력
-        # ====================================================
-
-        self.email_input = ref_field(
-
-            main,
-
-            "이메일",
-
-            "이메일을 입력하세요",
-
-            input_type="mail",
-
-        )
-
-        # ====================================================
-        # 비밀번호 입력
-        # ====================================================
-
-        self.pw_input = ref_field(
-
-            main,
-
-            "비밀번호",
-
-            "비밀번호를 입력하세요",
-
-            password=True,
-
-        )
-
-        self.email_input.bind(
-
-            on_text_validate=lambda *_: setattr(
-
-                self.pw_input,
-
-                "focus",
-
-                True,
-
-            )
-
-        )
-
-        self.pw_input.bind(
-
-            on_text_validate=lambda *_: self.do_login(
-
-                self.login_button
-
-            )
-
-        )
-
-        ref_gap(main, 8)
-
-        # ====================================================
-        # 이메일 로그인 버튼
-        # ====================================================
-
-        self.login_button = ref_button(
-
-            main,
-
-            "로그인",
-
-            self.do_login,
-
-            REF_BLUE,
-
-            REF_WHITE,
-
-            height=54,
-
-            radius=12,
-
-        )
-
-        # ====================================================
-        # 회원가입
-        # ====================================================
-
-        ref_label(
-
-            main,
-
-            "아직 계정이 없나요?",
-
-            12,
-
-            align="center",
-
-            color=REF_MUTED,
-
-            min_height=26,
-
-        )
-
-        ref_button(
-
-            main,
-
-            "회원가입",
-
-            lambda *_: setattr(
-
-                self.manager,
-
-                "current",
-
-                "signup",
-
-            ),
-
-            get_color_from_hex("#F3F3F3"),
-
-            REF_INK,
-
-            height=52,
-
-            radius=12,
-
-        )
-
-        ref_gap(main, 10)
-
-        # ====================================================
-        # 간편 로그인 구분선
-        # ====================================================
-
-        divider = BoxLayout(
-
-            orientation="horizontal",
-
-            size_hint_y=None,
-
-            height=dp(28),
-
-            spacing=dp(12),
-
-        )
-
-        def make_divider_line():
-
-            line_widget = Widget()
-
-            with line_widget.canvas:
-
-                Color(*COLOR_BORDER)
-
-                line = Rectangle(
-
-                    size=(0, dp(1)),
-
-                )
-
-            def redraw(*_):
-
-                line.pos = (
-
-                    line_widget.x,
-
-                    line_widget.center_y,
-
-                )
-
-                line.size = (
-
-                    line_widget.width,
-
-                    dp(1),
-
-                )
-
-            line_widget.bind(
-
-                pos=redraw,
-
-                size=redraw,
-
-            )
-
-            redraw()
-
-            return line_widget
-
-        divider.add_widget(
-
-            make_divider_line()
-
-        )
-
-        divider.add_widget(
-
-            make_label(
-
-                "간편 로그인",
-
-                12,
-
-                True,
-
-                color=COLOR_MUTED,
-
-                size_hint_x=None,
-
-                width=dp(80),
-
-                halign="center",
-
-                valign="middle",
-
-            )
-
-        )
-
-        divider.add_widget(
-
-            make_divider_line()
-
-        )
-
-        main.add_widget(divider)
-
-        ref_gap(main, 3)
-
-        # ====================================================
-        # 소셜 로그인
-        # ====================================================
-
+        ref_label(main, "로그인", 26, True, min_height=38)
+        ref_label(main, "정산 내역을 이어서 확인하세요.", 14,
+                  color=REF_MUTED, min_height=25)
+        ref_gap(main, 5)
         self.social_buttons = {}
-
-        providers = (
-
-            (
-
-                "kakao",
-
-                "카카오로 로그인",
-
-                get_color_from_hex("#FEE500"),
-
-            ),
-
-            (
-
-                "google",
-
-                "Google로 로그인",
-
-                get_color_from_hex("#FFFFFF"),
-
-            ),
-
-        )
-
-        for vendor, title, tone in providers:
-
-            self.social_buttons[vendor] = (
-
-                social_provider_button(
-
-                    main,
-
-                    vendor,
-
-                    title,
-
-                    tone,
-
-                    lambda _, provider=vendor:
-                        self.social_login(provider),
-
-                )
-
-            )
-
-        # ====================================================
-        # 로그인 진행 상태
-        # ====================================================
-
-        self.social_status = ref_label(
-
-            main,
-
-            "",
-
-            12,
-
-            align="center",
-
-            color=REF_MUTED,
-
-            min_height=0,
-
-        )
-
-        cancel = ref_button(
-
-            main,
-
-            "소셜 로그인 취소",
-
-            lambda *_: self.cancel_social(),
-
-            REF_WHITE,
-
-            REF_MUTED,
-
-            height=44,
-
-            radius=10,
-
-        )
-
+        for vendor, title, tone in (
+            ("kakao", "카카오로 로그인", get_color_from_hex("#FEE500")),
+            ("google", "Google로 로그인", COLOR_SURFACE),
+        ):
+            self.social_buttons[vendor] = social_provider_button(
+                main, vendor, title, tone,
+                lambda _, provider=vendor: self.social_login(provider))
+        self.social_status = ref_label(main, "", 12, align="center",
+                                       color=REF_MUTED, min_height=0)
+        cancel = ref_button(main, "로그인 취소", lambda *_: self.cancel_social(),
+                            REF_CANVAS, REF_MUTED, height=38, radius=6)
         def status_changed(_, text):
-
             visible = bool(text)
-
-            cancel.height = (
-
-                dp(44)
-
-                if visible
-
-                else 0
-
-            )
-
+            cancel.height = dp(38) if visible else 0
             cancel.disabled = not visible
-
-            cancel.opacity = (
-
-                1
-
-                if visible
-
-                else 0
-
-            )
-
-        self.social_status.bind(
-
-            text=status_changed
-
-        )
-
-        status_changed(
-
-            self.social_status,
-
-            "",
-
-        )
-
-        # 시스템 안전 영역과 별개의 디자인 여백
-
-        ref_gap(main, 16)
-
+            cancel.opacity = 1 if visible else 0
+        self.social_status.bind(text=status_changed)
+        status_changed(self.social_status, "")
+        ref_gap(main, 5)
+        ref_label(main, "이메일로 로그인", 14, True, min_height=24)
+        self.email_input = ref_field(main, "이메일", "이메일 주소")
+        self.pw_input = ref_field(main, "비밀번호", "비밀번호", password=True)
+        self.email_input.bind(on_text_validate=lambda *_: setattr(self.pw_input, "focus", True))
+        self.pw_input.bind(on_text_validate=lambda *_: self.do_login(self.login_button))
+        self.login_button = ref_button(main, "로그인", self.do_login,
+                                       REF_BLUE, REF_WHITE, height=48, radius=8)
+        footer = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(4))
+        ref_label(footer, "처음이신가요?", 12, color=REF_MUTED, align="right")
+        signup = make_ghost_button("회원가입", bold=True, size_hint_x=None, width=dp(70), height=dp(38))
+        signup.color = REF_BLUE
+        signup.bind(on_release=lambda *_: setattr(self.manager, "current", "signup"))
+        footer.add_widget(signup)
+        main.add_widget(footer)
         self.add_widget(shell)
 
     def on_leave(self, *_):
@@ -2017,22 +1564,25 @@ class SignupScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-        shell=ref_box(padding=(dp(18),dp(8)))
-        main=ui_scroll(shell)
-        main.spacing=dp(6)
-        ref_logo(main)
-        ref_gap(main,26)
-        ref_label(main,'더치페이 회원가입',24,True,align='center',min_height=39)
-        ref_label(main,'간단한 정보만 입력하면 시작할 수 있어요.',12,align='center',color=REF_BLUE)
-        ref_gap(main,13)
-        self.name_input=ref_field(main,'이름','이름을 입력하세요')
-        self.email_input=ref_field(main,'이메일','이메일을 입력하세요',input_type='mail')
-        self.pw_input=ref_field(main,'비밀번호','비밀번호 (6자 이상)',password=True)
-        self.confirm_input=ref_field(main,'비밀번호 확인','비밀번호를 다시 입력하세요',password=True)
-        ref_gap(main,8)
-        ref_label(main,'이용약관은 가입 후 첫 로그인에서 확인해요.',12,color=REF_MUTED)
-        ref_button(main,'가입 신청',self.do_signup)
-        ref_button(main,'로그인으로 돌아가기',lambda *_:setattr(self.manager,'current','login'),REF_WHITE,REF_BLUE,height=38)
+        shell = ref_box(COLOR_BG, padding=(dp(18), dp(8)))
+        main = ui_scroll(shell)
+        main.spacing = dp(8)
+        head = BoxLayout(size_hint_y=None, height=dp(42))
+        back = make_ghost_button("‹ 뒤로", size_hint=(None, None), width=dp(62), height=dp(38))
+        back.bind(on_release=lambda *_: setattr(self.manager, "current", "login"))
+        head.add_widget(back)
+        head.add_widget(Widget())
+        main.add_widget(head)
+        ref_label(main, "계정 만들기", 24, True, min_height=38)
+        ref_label(main, "이름과 로그인 정보를 입력해 주세요.", 13,
+                  color=REF_MUTED, min_height=24)
+        ref_gap(main, 6)
+        self.name_input = ref_field(main, "이름", "이름")
+        self.email_input = ref_field(main, "이메일", "이메일 주소", input_type="mail")
+        self.pw_input = ref_field(main, "비밀번호", "6자 이상", password=True)
+        self.confirm_input = ref_field(main, "비밀번호 확인", "비밀번호 다시 입력", password=True)
+        ref_gap(main, 4)
+        ref_button(main, "가입 신청", self.do_signup, REF_BLUE, REF_WHITE, height=48)
         self.add_widget(shell)
 
     def do_signup(self, btn_instance, *args):
@@ -2074,98 +1624,229 @@ class SignupScreen(Screen):
 class FriendsScreen(Screen):
     def on_enter(self):
         self.build_ui()
-        if SESSION_STATE["current_user"]:
+        if SESSION_STATE.get("current_user"):
             load_friends_from_server()
+            load_friend_requests_from_server()
 
     def build_ui(self):
         self.clear_widgets()
-        main = add_page_layout()
-        main.add_widget(add_logo_header(self))
-        main.add_widget(studio_heading("PEOPLE", "친구 관리"))
-
-        add_row = BoxLayout(size_hint_y=None, height=dp(55), spacing=dp(10))
-        self.friend_input = make_text_input(hint_text="친구 이메일 또는 이름", input_type='mail', multiline=False)
-        add_btn = make_primary_button("추가", size_hint_x=None, width=dp(85))
-        add_btn.bind(on_press=self.add_friend)
-        add_row.add_widget(self.friend_input)
-        add_row.add_widget(add_btn)
-        main.add_widget(add_row)
-
-        self.status = make_label("", 14, color=COLOR_PRIMARY, size_hint_y=None, height=dp(30))
+        main = ref_box(COLOR_BG, padding=(dp(16), dp(8)), spacing=dp(8))
+        ref_header(main, "친구")
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        self.friend_input = make_text_input(hint_text="이메일 또는 이름",
+                                             input_type="text", multiline=False)
+        add = make_primary_button("추가", size_hint=(None, None), width=dp(64), height=dp(46))
+        add.bind(on_release=self.add_friend)
+        row.add_widget(self.friend_input)
+        row.add_widget(add)
+        main.add_widget(row)
+        qr_actions = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(8))
+        scan = make_button("QR로 친구 추가", size_hint_x=.58, height=dp(42))
+        scan.bind(on_release=self.scan_friend_qr)
+        own_qr = make_button("내 QR 코드", size_hint_x=.42, height=dp(42))
+        own_qr.bind(on_release=self.show_my_qr)
+        qr_actions.add_widget(scan)
+        qr_actions.add_widget(own_qr)
+        main.add_widget(qr_actions)
+        self.status = make_label("", 12, color=COLOR_PRIMARY,
+                                 size_hint_y=None, height=dp(22))
         main.add_widget(self.status)
-
-        scroll = ScrollView()
-        self.friend_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12))
+        scroll = ScrollView(do_scroll_x=False, bar_width=0)
+        content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
+        content.bind(minimum_height=content.setter("height"))
+        self.request_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
+        self.request_box.bind(minimum_height=self.request_box.setter("height"))
+        self.friend_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(7))
         self.friend_box.bind(minimum_height=self.friend_box.setter("height"))
-        scroll.add_widget(self.friend_box)
+        content.add_widget(self.request_box)
+        content.add_widget(self.friend_box)
+        scroll.add_widget(content)
         main.add_widget(scroll)
-
+        app_bottom_nav(main, "friends", self)
         self.add_widget(main)
         self.render_friends()
+        self.render_friend_requests()
 
     def render_friends(self):
         self.friend_box.clear_widgets()
         friends = SESSION_STATE.get("friends", [])
         if not friends:
-            self.friend_box.add_widget(make_label(
-                "아직 친구가 없습니다.",
-                color=COLOR_MUTED,
-                size_hint_y=None, height=dp(60), halign="center"
-            ))
+            ref_label(self.friend_box, "친구가 아직 없어요.", 14, True,
+                      align="center", color=COLOR_MUTED, min_height=72)
             return
         for friend in friends:
-            card = Card(orientation="horizontal", size_hint_y=None, height=dp(70))
-            card.add_widget(make_label(friend["name"], 17, True, size_hint_x=0.4))
-            card.add_widget(make_label(friend["email"], 14, color=COLOR_MUTED, size_hint_x=0.6,
-                                       halign="right", valign="middle"))
+            card = Card(orientation="horizontal", size_hint_y=None, height=dp(66),
+                        spacing=dp(10), padding=(dp(12), dp(8)))
+            badge = ref_box(COLOR_PRIMARY_LIGHT, 18, size_hint=(None, None),
+                            size=(dp(38), dp(38)), padding=0)
+            name = str(friend.get("name") or "친구")
+            badge.add_widget(make_label(name[:1], 15, True, color=COLOR_PRIMARY,
+                                        halign="center", valign="middle"))
+            card.add_widget(badge)
+            detail = BoxLayout(orientation="vertical", spacing=dp(2))
+            ref_label(detail, name, 14, True, min_height=21)
+            ref_label(detail, str(friend.get("email") or ""), 12,
+                      color=COLOR_MUTED, min_height=18)
+            card.add_widget(detail)
             self.friend_box.add_widget(card)
+
+    def render_friend_requests(self):
+        self.request_box.clear_widgets()
+        requests = SESSION_STATE.get("friend_requests", {})
+        incoming = requests.get("incoming", [])
+        outgoing = requests.get("outgoing", [])
+        if incoming:
+            ref_label(self.request_box, "받은 요청", 14, True, min_height=25)
+            for request in incoming:
+                card = Card(orientation="vertical", size_hint_y=None, height=dp(76),
+                            padding=(dp(10), dp(8)), spacing=dp(5))
+                line = BoxLayout(spacing=dp(6))
+                ref_label(line, f"{request.get('name', '친구')}님이 친구 요청을 보냈어요.", 12, True)
+                accept = make_primary_button("수락", size_hint=(None, None), width=dp(58), height=dp(34))
+                accept.bind(on_release=lambda *_args, rid=request['id']: self.respond_friend_request(rid, "accept"))
+                decline = make_button("거절", size_hint=(None, None), width=dp(58), height=dp(34))
+                decline.bind(on_release=lambda *_args, rid=request['id']: self.respond_friend_request(rid, "decline"))
+                line.add_widget(accept)
+                line.add_widget(decline)
+                card.add_widget(line)
+                self.request_box.add_widget(card)
+        if outgoing:
+            ref_label(self.request_box, "보낸 요청", 14, True, min_height=25)
+            for request in outgoing:
+                ref_label(self.request_box, f"{request.get('name', '친구')} · 수락 대기 중", 12,
+                          color=COLOR_MUTED, min_height=24)
+
+    def respond_friend_request(self, request_id, action):
+        async_api("POST", f"/api/friends/requests/{request_id}", {"action": action},
+                  lambda _data: self.friend_request_responded(action),
+                  lambda err: show_message("친구 요청", err))
+
+    def friend_request_responded(self, action):
+        show_toast("친구 요청을 수락했어요" if action == "accept" else "친구 요청을 거절했어요")
+        load_friend_requests_from_server()
+        load_friends_from_server()
 
     def add_friend(self, *_):
         value = self.friend_input.text.strip()
         if not value:
-            show_message("안내", "친구의 이메일 또는 이름을\n입력해 주세요.")
+            show_message("친구 추가", "이메일 또는 이름을 입력해 주세요.")
             return
-
-        async_api(
-            "POST", "/api/friends/add",
-            {"email_or_name": value},
-            lambda data: self.friend_added(data),
-            lambda err: show_message("친구 추가 실패", err),
-        )
+        async_api("POST", "/api/friends/requests", {"email_or_name": value},
+                  lambda data: self.friend_added(data),
+                  lambda err: show_message("친구 추가 실패", err))
 
     def friend_added(self, data):
         self.friend_input.text = ""
-        self.status.text = f"{data['name']}님을 친구로 추가했습니다."
+        accepted = data.get("status") == "accepted"
+        self.status.text = (f"{data['name']}님과 친구가 되었어요." if accepted
+                            else f"{data['name']}님에게 친구 요청을 보냈어요.")
         load_friends_from_server()
-        show_toast("친구 추가 완료")
+        load_friend_requests_from_server()
+        show_toast(self.status.text)
 
+    def show_my_qr(self, *_):
+        def ready(data):
+            try:
+                image_path = os.path.join(tempfile.gettempdir(), "dutchpay-friend-qr.png")
+                qrcode.make(data["qr_value"]).save(image_path)
+                card = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(8))
+                card.add_widget(make_label("내 친구 추가 QR", 17, True, align="center", min_height=28))
+                card.add_widget(Image(source=image_path, size_hint=(1, None), height=dp(240), allow_stretch=True))
+                card.add_widget(make_label("QR을 스캔하면 친구 요청을 보냅니다.", 12,
+                                           color=COLOR_MUTED, align="center", min_height=24))
+                popup = Popup(title="", content=card, size_hint=(.82, None), height=dp(340),
+                              separator_height=0, background="", background_color=(1,1,1,1))
+                popup.open()
+            except Exception as exc:
+                show_message("QR 코드", f"QR 코드를 만들지 못했어요.\n{exc}")
+        async_api("GET", "/api/friends/invite", None, ready,
+                  lambda err: show_message("QR 코드", err))
+
+    def scan_friend_qr(self, *_):
+        if platform != "android":
+            show_message("QR로 친구 추가", "QR 스캔은 Android 앱에서 사용할 수 있어요.")
+            return
+        try:
+            from jnius import autoclass, PythonJavaClass, java_method
+            activity = autoclass("org.kivy.android.PythonActivity").mActivity
+            scanner = autoclass("com.google.mlkit.vision.codescanner.GmsBarcodeScanning").getClient(activity)
+            screen = self
+
+            class ScanSuccess(PythonJavaClass):
+                __javainterfaces__ = ["com/google/android/gms/tasks/OnSuccessListener"]
+                __javacontext__ = "app"
+                @java_method("(Ljava/lang/Object;)V")
+                def onSuccess(self, barcode):
+                    value = barcode.getRawValue() if barcode else None
+                    if value:
+                        Clock.schedule_once(lambda _dt: screen.accept_scanned_qr(str(value)), 0)
+
+            class ScanFailure(PythonJavaClass):
+                __javainterfaces__ = ["com/google/android/gms/tasks/OnFailureListener"]
+                __javacontext__ = "app"
+                @java_method("(Ljava/lang/Exception;)V")
+                def onFailure(self, error):
+                    Clock.schedule_once(lambda _dt: show_message("QR 스캔", str(error)), 0)
+
+            self._qr_success_listener = ScanSuccess()
+            self._qr_failure_listener = ScanFailure()
+            scanner.startScan().addOnSuccessListener(self._qr_success_listener).addOnFailureListener(self._qr_failure_listener)
+        except Exception as exc:
+            show_message("QR 스캔", f"스캐너를 열지 못했어요.\n{exc}")
+
+    def accept_scanned_qr(self, value):
+        parsed = urllib.parse.urlparse(value)
+        code = urllib.parse.parse_qs(parsed.query).get("code", [""])[0]
+        if parsed.scheme != "dutchpay" or parsed.netloc != "friend" or not code:
+            show_message("QR 코드", "DutchPay 친구 QR 코드가 아니에요.")
+            return
+        async_api("POST", "/api/friends/requests", {"invite_code": code},
+                  lambda data: self.friend_added(data),
+                  lambda err: show_message("친구 요청", err))
 
 # ============================================================
 # MY PAGE
 # ============================================================
 class MyPageScreen(Screen):
     def on_enter(self):
-        from kivy.uix.image import Image
         self.clear_widgets()
-        user=SESSION_STATE.get('current_user')
+        user = SESSION_STATE.get("current_user")
         if not user:
-            self.manager.current='login'
+            self.manager.current = "login"
             return
-        shell=ref_box(padding=(dp(17),dp(8)))
-        ref_header(shell,'내 프로필',lambda *_:setattr(self.manager,'current','home'))
-        body=ui_scroll(shell)
-        ref_gap(body,25)
-        body.add_widget(Image(source=os.path.join(BASE_DIR,'assets','profile_avatar.png'),
-                              size_hint=(None,None),size=(dp(64),dp(64)),pos_hint={'center_x':.5},fit_mode='contain'))
-        ref_label(body,str(user.get('name') or '사용자'),18,True,align='center')
-        if user.get('email'):
-            ref_label(body,str(user['email']),12,align='center',color=REF_MUTED)
-        ref_gap(body, 14)
-        for label,dest in [('친구 관리','friends'),('정산 내역','history'),('입금 알림','notifications')]:
-            ref_button(body,label,lambda *_,where=dest:setattr(self.manager,'current',where),REF_CANVAS,REF_INK)
-        ref_button(body,'정산 가이드',lambda *_:open_guide(self),REF_PALE,REF_BLUE)
-        ref_gap(body,12)
-        ref_button(body,'로그아웃',self.do_logout,REF_WHITE,get_color_from_hex('#B73732'))
+        shell = ref_box(COLOR_BG, padding=(dp(16), dp(8)), spacing=dp(8))
+        ref_header(shell, "내 정보")
+        body = ui_scroll(shell)
+        profile = Card(orientation="horizontal", size_hint_y=None, height=dp(76),
+                       spacing=dp(12), padding=(dp(12), dp(10)))
+        name = str(user.get("name") or "사용자")
+        badge = ref_box(COLOR_PRIMARY_LIGHT, 22, size_hint=(None, None),
+                        size=(dp(46), dp(46)), padding=0)
+        badge.add_widget(make_label(name[:1], 18, True, color=COLOR_PRIMARY,
+                                    halign="center", valign="middle"))
+        profile.add_widget(badge)
+        details = BoxLayout(orientation="vertical", spacing=dp(3))
+        ref_label(details, name, 16, True, min_height=24)
+        if user.get("email"):
+            ref_label(details, str(user["email"]), 12, color=COLOR_MUTED, min_height=20)
+        profile.add_widget(details)
+        body.add_widget(profile)
+        ref_gap(body, 12)
+        ref_label(body, "계정", 12, True, color=COLOR_MUTED, min_height=22)
+        for label, dest in (("친구 관리", "friends"), ("정산 내역", "history"),
+                            ("알림", "notifications")):
+            button = make_button(label, size_hint_y=None, height=dp(48), halign="left")
+            button.bind(on_release=lambda *_args, where=dest: setattr(self.manager, "current", where))
+            body.add_widget(button)
+        ref_gap(body, 6)
+        guide = make_ghost_button("정산 방법 보기", size_hint_y=None, height=dp(42), halign="left")
+        guide.bind(on_release=lambda *_: open_guide(self))
+        body.add_widget(guide)
+        logout = make_ghost_button("로그아웃", size_hint_y=None, height=dp(42),
+                                   color=get_color_from_hex("#A13F39"))
+        logout.bind(on_release=self.do_logout)
+        body.add_widget(logout)
+        app_bottom_nav(shell, "mypage", self)
         self.add_widget(shell)
 
     def do_logout(self, *_):
@@ -2175,15 +1856,16 @@ class MyPageScreen(Screen):
         SESSION_STATE["token"] = None
         SESSION_STATE["current_user"] = None
         SESSION_STATE["friends"] = []
+        SESSION_STATE["friend_requests"] = {"incoming": [], "outgoing": []}
         SESSION_STATE["notifications"] = []
-        SESSION_STATE['receipts'] = []
-        SESSION_STATE['history'] = []
+        SESSION_STATE["receipts"] = []
+        SESSION_STATE["history"] = []
         app = App.get_running_app()
-        event = getattr(app, '_notification_event', None)
+        event = getattr(app, "_notification_event", None)
         if event is not None:
             event.cancel()
             app._notification_event = None
-        self.manager.current = 'login'
+        self.manager.current = "login"
 
 # ============================================================
 # NOTIFICATIONS
@@ -2192,11 +1874,11 @@ def register_android_push(interactive=False):
     session = SESSION_STATE.get('token')
     if platform != 'android' or not session:
         if interactive:
-            show_message('입금 알림', 'Android 앱에서 로그인한 뒤 알림을 켜 주세요.')
+            show_message('푸시 알림', 'Android 앱에서 로그인한 뒤 알림을 켜 주세요.')
         return
     def problem(message):
         if interactive and SESSION_STATE.get('token') == session:
-            show_message('입금 알림', message)
+            show_message('푸시 알림', message)
     try:
         from android.permissions import check_permission, request_permissions
         from jnius import autoclass
@@ -2233,7 +1915,7 @@ def register_android_push(interactive=False):
             return False
         def registered(_data):
             if interactive and SESSION_STATE.get('token') == session:
-                show_toast('입금 알림 기기가 등록됐어요.')
+                show_toast('푸시 알림 기기가 등록됐어요.')
         async_api('POST', '/api/push/devices', {'token': token}, registered, problem)
         return False
     Clock.schedule_interval(poll, .3)
@@ -2246,32 +1928,46 @@ def enable_android_notifications(*_):
 class NotificationsScreen(Screen):
     def on_enter(self):
         self.clear_widgets()
-        main=ref_box(REF_CANVAS,padding=(dp(16),dp(8)),spacing=dp(6))
-        ref_header(main,'알림',lambda *_:setattr(self.manager,'current','mypage'))
-        self.box=ui_scroll(main)
-        ref_button(main,'입금 푸시 켜기',enable_android_notifications,REF_BLUE)
+        main = ref_box(COLOR_BG, padding=(dp(16), dp(8)), spacing=dp(8))
+        ref_header(main, "알림", lambda *_: setattr(self.manager, "current", "home"))
+        toggle = make_button("푸시 알림 켜기", size_hint_y=None, height=dp(46), halign="left")
+        toggle.bind(on_release=enable_android_notifications)
+        main.add_widget(toggle)
+        self.box = ui_scroll(main)
         self.add_widget(main)
         self.render()
-        if SESSION_STATE['current_user']:
+        if SESSION_STATE.get("current_user"):
             load_notifications_from_server()
+            self.mark_all_read()
+            self.render()
+
+    def mark_all_read(self):
+        unread = any(not bool(item.get("read")) for item in SESSION_STATE.get("notifications", []))
+        if not unread:
+            return
+        for item in SESSION_STATE.get("notifications", []):
+            item["read"] = 1
+        async_api("POST", "/api/notifications/read-all", {},
+                  lambda _data: None, lambda _err: None)
 
     def render(self):
         self.box.clear_widgets()
-        notifications=SESSION_STATE.get('notifications') or []
+        notifications = SESSION_STATE.get("notifications") or []
         if not notifications:
-            ref_label(self.box,'새 알림이 없어요.',14,align='center',color=REF_MUTED,min_height=66)
-        for n in sorted(notifications,key=lambda x:str(x.get('created_at','')),reverse=True):
-            card=ref_panel(self.box)
-            top=BoxLayout(size_hint_y=None,height=dp(30),spacing=dp(8))
-            icon=ref_box(REF_BLUE,7,size_hint_x=None,width=dp(30))
-            icon.add_widget(make_label('D',14,True,color=REF_WHITE))
-            top.add_widget(icon)
-            top.add_widget(make_label('더치페이',12,True,color=REF_INK))
-            top.add_widget(make_label(str(n.get('created_at') or '')[:16].replace('T',' '),11,color=REF_MUTED))
-            card.add_widget(top)
-            ref_label(card,str(n.get('title') or '새 알림'),17,True)
-            if n.get('message'):
-                ref_label(card,str(n['message']),13,color=REF_MUTED)
+            ref_label(self.box, "새 알림이 없어요.", 14, align="center",
+                      color=REF_MUTED, min_height=72)
+            return
+        for item in sorted(notifications, key=lambda x: str(x.get("created_at", "")), reverse=True):
+            card = Card(size_hint_y=None, padding=(dp(12), dp(10)), spacing=dp(4))
+            card.bind(minimum_height=card.setter("height"))
+            date = str(item.get("created_at") or "")[:16].replace("T", " ")
+            if not bool(item.get("read")):
+                ref_label(card, "새 알림", 10, True, color=COLOR_PRIMARY, min_height=16)
+            ref_label(card, date, 11, color=REF_MUTED, min_height=18)
+            ref_label(card, str(item.get("title") or "알림"), 15, True, min_height=24)
+            if item.get("message"):
+                ref_label(card, str(item["message"]), 13, color=REF_MUTED)
+            self.box.add_widget(card)
 
 # ============================================================
 # CAMERA
@@ -2556,84 +2252,59 @@ class CameraScreen(Screen):
 
     def build_ui(self):
         self.clear_widgets()
-        main = add_page_layout()
-        main.add_widget(add_logo_header(self))
-        main.add_widget(studio_heading("01   /   CAPTURE", "영수증 추가"))
-        ui_action(main,"촬영·배분 방법",lambda *_:open_guide(self))
-
-        count = len(SESSION_STATE.get("receipts", []))
-        self.status = make_label(
-            f"현재 영수증 {count}장 준비됨",
-            15, color=COLOR_PRIMARY, size_hint_y=None, height=dp(32)
-        )
-        main.add_widget(self.status)
-
-        action_row = action_bar(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
-        camera_btn = make_primary_button("영수증 촬영", size_hint_x=0.5)
-        camera_btn.bind(on_press=self.open_camera)
-
-        file_btn = make_button("갤러리", size_hint_x=0.5)
-        file_btn.bind(on_press=self.open_file)
-
-        action_row.add_widget(camera_btn)
-        action_row.add_widget(file_btn)
-        main.add_widget(action_row)
-
-        sample = SoftButton(COLOR_SURFACE_BLUE, text="테스트용 샘플 추가", font_size=dp(14), color=COLOR_PRIMARY, size_hint_y=None, height=dp(45))
-        sample.bind(on_press=self.load_sample)
-        main.add_widget(sample)
-
-        self.receipt_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(12))
+        page = add_page_layout()
+        page.add_widget(add_logo_header(self))
+        page.add_widget(studio_heading("", "영수증 추가"))
+        self.status = make_label("", 13, color=COLOR_MUTED,
+                                 size_hint_y=None, height=dp(24))
+        page.add_widget(self.status)
+        actions = BoxLayout(orientation="horizontal", size_hint_y=None,
+                            height=dp(52), spacing=dp(8))
+        camera = make_primary_button("카메라 촬영", size_hint_x=.55, height=dp(48))
+        camera.bind(on_release=self.open_camera)
+        gallery = make_button("갤러리에서 선택", size_hint_x=.45, height=dp(48))
+        gallery.bind(on_release=self.open_file)
+        actions.add_widget(camera)
+        actions.add_widget(gallery)
+        page.add_widget(actions)
+        sample = make_ghost_button("샘플 영수증 넣기", size_hint_y=None, height=dp(38))
+        sample.bind(on_release=self.load_sample)
+        page.add_widget(sample)
+        receipt_scroll = ScrollView(do_scroll_x=False, bar_width=0)
+        self.receipt_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8))
         self.receipt_box.bind(minimum_height=self.receipt_box.setter("height"))
-        receipt_scroll = ScrollView(do_scroll_x=False)
         receipt_scroll.add_widget(self.receipt_box)
-        main.add_widget(receipt_scroll)
-
-        settlement_btn = make_primary_button(
-            "메뉴 나누기",
-            size_hint_y=None, height=dp(60)
-        )
-        settlement_btn.bind(on_press=lambda *_: setattr(self.manager, "current", "settle"))
-        main.add_widget(settlement_btn)
-
-        self.add_widget(main)
+        page.add_widget(receipt_scroll)
+        bottom = make_primary_button("메뉴 나누기", size_hint_y=None, height=dp(50))
+        bottom.bind(on_release=lambda *_: setattr(self.manager, "current", "settle"))
+        page.add_widget(bottom)
+        self.add_widget(page)
         self.render_receipts()
 
     def render_receipts(self):
-        self.status.text = "영수증 {}장 준비됨".format(len(SESSION_STATE['receipts']))
+        self.status.text = f"영수증 {len(SESSION_STATE.get('receipts', []))}장"
         self.receipt_box.clear_widgets()
         receipts = SESSION_STATE.get("receipts", [])
         if not receipts:
-            self.receipt_box.add_widget(make_label("아직 추가한 영수증이 없습니다.", color=COLOR_MUTED, size_hint_y=None, height=dp(60),
-                                                   halign="center"))
+            ref_label(self.receipt_box, "영수증을 촬영하거나 사진에서 선택해 주세요.",
+                      13, align="center", color=COLOR_MUTED, min_height=64)
             return
-        for i, receipt in enumerate(receipts, 1):
-            card = Card(size_hint_y=None, height=dp(70))
-            line = BoxLayout()
-            line.add_widget(make_label(f"영수증 {i}", 16, True, size_hint_x=0.35))
-            line.add_widget(make_label(f"{receipt['total']:,}원", 16, True, color=COLOR_PRIMARY, size_hint_x=0.45,
-                                       halign="right", valign="middle"))
-            delete = make_ghost_button("삭제", size_hint_x=None, width=dp(60), height=dp(40))
-            delete.bind(on_press=lambda *_x, idx=i-1: self.remove_receipt(idx))
-            line.add_widget(delete)
-            card.add_widget(line)
+        for index, receipt in enumerate(receipts, 1):
+            card = Card(orientation="horizontal", size_hint_y=None, height=dp(64),
+                        spacing=dp(10), padding=(dp(12), dp(8)))
+            detail = BoxLayout(orientation="vertical", spacing=dp(2))
+            ref_label(detail, f"영수증 {index}", 13, True, min_height=20)
+            ref_label(detail, f"{len(receipt.get('items', []))}개 품목", 11,
+                      color=COLOR_MUTED, min_height=18)
+            card.add_widget(detail)
+            amount = make_label(ref_money(receipt.get("total")), 15, True,
+                                color=COLOR_TEXT, size_hint_x=None, width=dp(110),
+                                halign="right", valign="middle")
+            card.add_widget(amount)
+            delete = make_ghost_button("삭제", size_hint_x=None, width=dp(42), height=dp(36))
+            delete.bind(on_release=lambda *_args, idx=index-1: self.remove_receipt(idx))
+            card.add_widget(delete)
             self.receipt_box.add_widget(card)
-
-    def remove_receipt(self, index):
-        del SESSION_STATE["receipts"][index]
-        self.render_receipts()
-
-    def load_sample(self, *_):
-        SESSION_STATE["receipts"].append({
-            "items": [
-                {"item": "삼겹살 2인분", "price": 36000, "qty": 2},
-                {"item": "차돌된장찌개", "price": 8000, "qty": 1},
-                {"item": "공기밥", "price": 2000, "qty": 2},
-                {"item": "음료수", "price": 2000, "qty": 1},
-            ],
-            "total": 48000,
-        })
-        self.render_receipts()
 
     def open_camera(self, *_):
         guide=ref_box(REF_WHITE,14,padding=dp(18),spacing=dp(7))
@@ -2906,23 +2577,23 @@ class CameraScreen(Screen):
 # ============================================================
 class MemberRow(BoxLayout):
     def __init__(self,member,max_qty,on_changed,**kwargs):
-        super().__init__(orientation="horizontal",size_hint_y=None,height=dp(55),spacing=dp(10),**kwargs)
+        super().__init__(orientation="horizontal",size_hint_y=None,height=dp(46),spacing=dp(6),**kwargs)
         self.member=member
         self.max_qty=int(max_qty)
         self.on_changed=on_changed
         self.selected=False
-        self.name_button=make_button(member, shorten=True, shorten_from='right', halign='center', valign='middle')
+        self.name_button=make_button(member, height=dp(40), shorten=True, shorten_from='right', halign='center', valign='middle')
         self.name_button.bind(size=lambda w,v:setattr(w,'text_size',(max(dp(1),v[0]-dp(8)),v[1])))
         self.name_button.bind(on_release=self._toggle)
         self.add_widget(self.name_button)
 
-        control_box = BoxLayout(size_hint_x=None, width=dp(120), spacing=dp(5))
-        self.minus=make_button("-",bold=True,size_hint_x=None,width=dp(40))
+        control_box = BoxLayout(size_hint_x=None, width=dp(112), spacing=dp(4))
+        self.minus=make_button("−",bold=True,size_hint_x=None,width=dp(36),height=dp(38))
         self.minus.bind(on_release=lambda *_:self._step(-1))
         control_box.add_widget(self.minus)
         self.qty=make_label("0",18,True,size_hint_x=None,width=dp(30))
         control_box.add_widget(self.qty)
-        self.plus=make_button("+",bold=True,size_hint_x=None,width=dp(40))
+        self.plus=make_button("+",bold=True,size_hint_x=None,width=dp(36),height=dp(38))
         self.plus.bind(on_release=lambda *_:self._step(1))
         control_box.add_widget(self.plus)
 
@@ -2978,105 +2649,86 @@ class SettleScreen(Screen):
         self.name_inputs = []
         self.member_rows = {}
         self.current_receipts = SESSION_STATE.get("receipts", [])
-
-        outer=add_page_layout()
-        body_scroll=ScrollView(do_scroll_x=False)
-        main=BoxLayout(orientation="vertical",size_hint_y=None,spacing=dp(16))
+        outer = add_page_layout()
+        scroll = ScrollView(do_scroll_x=False, bar_width=0)
+        main = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(9))
         main.bind(minimum_height=main.setter("height"))
-        body_scroll.add_widget(main)
-        outer.add_widget(body_scroll)
+        scroll.add_widget(main)
+        outer.add_widget(scroll)
         main.add_widget(add_logo_header(self))
-        main.add_widget(studio_heading("02   /   SPLIT", "정산 설정"))
+        main.add_widget(studio_heading("", "정산 설정"))
 
         if not self.current_receipts:
-            main.add_widget(make_label(
-                "선택된 영수증이 없습니다.\n영수증을 먼저 추가해 주세요.",
-                color=COLOR_MUTED, halign="center", size_hint_y=None, height=dp(80)
-            ))
-            go = make_primary_button("영수증 추가하러 가기", size_hint_y=None, height=dp(55))
-            go.bind(on_press=lambda *_: setattr(self.manager, "current", "camera"))
+            ref_label(main, "영수증을 먼저 추가해 주세요.", 14,
+                      color=COLOR_MUTED, min_height=56)
+            go = make_primary_button("영수증 추가", size_hint_y=None, height=dp(48))
+            go.bind(on_release=lambda *_: setattr(self.manager, "current", "camera"))
             main.add_widget(go)
-            main.add_widget(Widget())
             self.add_widget(outer)
             return
 
-        main.add_widget(make_label("입금받을 계좌", 18, True, size_hint_y=None, height=dp(34)))
+        total = sum(int(r.get("total") or 0) for r in self.current_receipts)
+        summary = ref_box(COLOR_SURFACE, 8, size_hint_y=None, height=dp(66),
+                          padding=(dp(14), dp(8)), spacing=dp(2))
+        summary.add_widget(make_label(f"총 결제금액  {total:,}원", 18, True,
+                                      color=COLOR_TEXT, size_hint_y=None, height=dp(28)))
+        summary.add_widget(make_label(f"영수증 {len(self.current_receipts)}장",
+                                      12, color=COLOR_MUTED, size_hint_y=None, height=dp(20)))
+        main.add_widget(summary)
 
-        account_row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(55), spacing=dp(10))
+        ref_label(main, "입금받을 계좌", 14, True, min_height=25)
+        account_row = BoxLayout(orientation="horizontal", size_hint_y=None,
+                                height=dp(48), spacing=dp(8))
         self.bank_input = Spinner(
             text="토스뱅크",
             values=("토스뱅크", "카카오뱅크", "국민은행", "신한은행", "우리은행", "하나은행", "농협은행"),
-            option_cls=KoreanSpinnerOption,
-            font_name=FONT_BOLD,
-            font_size=dp(15),
-            color=COLOR_PRIMARY,
-            background_normal="",
-            background_color=COLOR_PRIMARY_LIGHT,
-            size_hint_x=0.35,
-        )
-        self.acc_input = make_text_input(
-            hint_text="계좌번호 입력",
-            multiline=False,
-            size_hint_x=0.65,
-        )
+            option_cls=KoreanSpinnerOption, font_name=FONT_REGULAR, font_size=dp(13),
+            color=COLOR_TEXT, background_normal="", background_color=COLOR_SURFACE,
+            size_hint_x=.38)
+        self.acc_input = make_text_input(hint_text="계좌번호", multiline=False,
+                                         size_hint_x=.62)
         account_row.add_widget(self.bank_input)
         account_row.add_widget(self.acc_input)
         main.add_widget(account_row)
 
-        main.add_widget(make_label("정산 참여자", 18, True, size_hint_y=None, height=dp(34)))
-
-        self.member_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(10))
+        ref_label(main, "참여자", 14, True, min_height=25)
+        self.member_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
         self.member_box.bind(minimum_height=self.member_box.setter("height"))
-
         self.add_member_field()
-
         main.add_widget(self.member_box)
-
-        member_actions = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(10))
-        add_name_btn = make_button("+ 인원 추가", size_hint_x=0.45)
-        add_name_btn.bind(on_press=lambda *_: self.add_member_field())
-        apply_names_btn = make_primary_button("참여자 확정", size_hint_x=0.55)
-        apply_names_btn.bind(on_press=self.apply_members)
-        member_actions.add_widget(add_name_btn)
-        member_actions.add_widget(apply_names_btn)
+        member_actions = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        add_name = make_button("+ 인원 추가", size_hint_x=.44, height=dp(42))
+        add_name.bind(on_release=lambda *_: self.add_member_field())
+        apply_names = make_primary_button("참여자 확정", size_hint_x=.56, height=dp(42))
+        apply_names.bind(on_release=self.apply_members)
+        member_actions.add_widget(add_name)
+        member_actions.add_widget(apply_names)
         main.add_widget(member_actions)
 
-        friends_label = make_label("내 친구목록 (터치하여 자동 추가)", 14, True,
-                                   color=COLOR_MUTED, size_hint_y=None, height=dp(28))
-        main.add_widget(friends_label)
-
-        quick = ScrollView(do_scroll_y=False, size_hint_y=None, height=dp(52))
-        self.friend_quick_box = BoxLayout(size_hint_x=None, spacing=dp(8))
-        self.friend_quick_box.bind(minimum_width=self.friend_quick_box.setter('width'))
+        main.add_widget(make_label("친구를 눌러 참여자로 추가", 12, color=COLOR_MUTED,
+                                   size_hint_y=None, height=dp(22)))
+        quick = ScrollView(do_scroll_y=False, size_hint_y=None, height=dp(40), bar_width=0)
+        self.friend_quick_box = BoxLayout(size_hint_x=None, spacing=dp(6))
+        self.friend_quick_box.bind(minimum_width=self.friend_quick_box.setter("width"))
         quick.add_widget(self.friend_quick_box)
         main.add_widget(quick)
         self.render_friend_quick_add()
 
-        total = sum(r["total"] for r in self.current_receipts)
-        total_card = Card(size_hint_y=None, height=dp(104))
-        total_card.add_widget(make_label(f"전체 영수증 {len(self.current_receipts)}장", 14, False,
-                                         color=COLOR_MUTED, size_hint_y=None, height=dp(24)))
-        total_card.add_widget(make_label(f"총 결제금액 {total:,}원", 22, True, size_hint_y=None, height=dp(35)))
-        main.add_widget(total_card)
-
-        self.items_scroll = body_scroll
-        self.items_container = BoxLayout(
-            orientation="vertical", size_hint_y=None,
-            spacing=dp(16), padding=[0, dp(5), 0, dp(5)]
-        )
+        self.items_scroll = scroll
+        self.items_container = BoxLayout(orientation="vertical", size_hint_y=None,
+                                         spacing=dp(8), padding=(0, dp(3), 0, dp(5)))
         self.items_container.bind(minimum_height=self.items_container.setter("height"))
         main.add_widget(self.items_container)
 
-        action_row = action_bar(orientation="horizontal",size_hint_y=None, height=dp(64), spacing=dp(8), padding=dp(5))
-        add_receipt = make_button("영수증 재선택", size_hint_x=0.35)
-        add_receipt.bind(on_press=lambda *_: setattr(self.manager, "current", "camera"))
-        settle_btn = make_primary_button("정산 링크 복사하기", size_hint_x=0.65)
-        self.settle_button=settle_btn
-        settle_btn.bind(on_press=lambda *_: self.process_settlement())
-        action_row.add_widget(add_receipt)
-        action_row.add_widget(settle_btn)
-        outer.add_widget(action_row)
-
+        footer = BoxLayout(orientation="horizontal", size_hint_y=None,
+                           height=dp(56), spacing=dp(8), padding=(0, dp(4)))
+        back = make_button("영수증", size_hint_x=.28, height=dp(48))
+        back.bind(on_release=lambda *_: setattr(self.manager, "current", "camera"))
+        self.settle_button = make_primary_button("정산 링크 복사", size_hint_x=.72, height=dp(48))
+        self.settle_button.bind(on_release=lambda *_: self.process_settlement())
+        footer.add_widget(back)
+        footer.add_widget(self.settle_button)
+        outer.add_widget(footer)
         self.add_widget(outer)
 
     def apply_members(self, *_):
@@ -3167,59 +2819,52 @@ class SettleScreen(Screen):
 
     def render_menu_items(self):
         members = self.collect_members()
-        saved={(key,row.member):row.selected_qty() for key,rows in self.member_rows.items() for row in rows}
+        saved = {(key, row.member): row.selected_qty()
+                 for key, rows in self.member_rows.items() for row in rows}
         self.items_container.clear_widgets()
         self.member_rows = {}
         self.item_status = {}
-
         if not members:
-            self.items_container.add_widget(make_label(
-                "위의 이름 칸에 참여자를 추가해 주세요.",
-                color=COLOR_MUTED, size_hint_y=None, height=dp(60), halign="center"
-            ))
+            ref_label(self.items_container, "참여자를 입력한 뒤 확정해 주세요.",
+                      13, color=COLOR_MUTED, min_height=52)
             return
 
         for receipt_index, receipt in enumerate(self.current_receipts):
-            items = receipt["items"]
-            receipt_card = Card(
-                size_hint_y=None,
-                height=dp(70 + sum(60 + 55 * len(members) for _ in items))
-            )
-            receipt_card.bind(minimum_height=receipt_card.setter("height"))
+            receipt_card = Card(size_hint_y=None, spacing=dp(7), padding=(dp(11), dp(10)))
             receipt_card.add_widget(make_label(
-                f"영수증 {receipt_index + 1} · {receipt['total']:,}원",
-                18, True, size_hint_y=None, height=dp(35)
-            ))
-
-            for item_index, item in enumerate(items):
+                f"영수증 {receipt_index + 1}   {int(receipt['total']):,}원",
+                14, True, color=COLOR_TEXT, size_hint_y=None, height=dp(26)))
+            for item_index, item in enumerate(receipt["items"]):
+                key = (receipt_index, item_index)
                 max_qty = max(1, int(item["qty"]))
-                sub = Card(size_hint_y=None, height=dp(60 + 55 * len(members)), padding=dp(12))
-                sub.bind(minimum_height=sub.setter("height"))
-                ref_label(sub, f"{item['item']}  {item['price']:,}원 · {max_qty}개",16, True,min_height=32)
-
+                sub = Card(size_hint_y=None, height=dp(78 + 44 * len(members)),
+                           spacing=dp(3), padding=(dp(9), dp(7)))
+                heading = BoxLayout(size_hint_y=None, height=dp(25), spacing=dp(6))
+                ref_label(heading, str(item["item"]), 13, True, min_height=24)
+                ref_label(heading, f"{int(item['price']):,}원 · {max_qty}개",
+                          12, color=COLOR_MUTED, align="right", min_height=24)
+                sub.add_widget(heading)
                 rows = []
                 for member in members:
                     row = MemberRow(member, max_qty, self.recalculate_limits)
-                    row.settle_screen=self
-                    row.item_key=(receipt_index,item_index)
-                    row.set_value(saved.get((row.item_key,member),0))
+                    row.settle_screen = self
+                    row.item_key = key
+                    row.set_value(saved.get((key, member), 0))
                     rows.append(row)
                     sub.add_widget(row)
-
-                key = (receipt_index, item_index)
                 self.member_rows[key] = rows
-                controls=BoxLayout(size_hint_y=None,height=dp(50),spacing=dp(10))
-                status=make_label("",14,color=COLOR_MUTED)
-                self.item_status[key]=status
+                controls = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(6))
+                status = make_label("", 11, color=COLOR_MUTED)
+                self.item_status[key] = status
                 controls.add_widget(status)
-                equal=make_button("1/N 배분",size_hint_x=None,width=dp(100))
-                equal.bind(on_release=lambda _btn,k=key:self.equal_allocate(k))
+                equal = make_ghost_button("균등 배분", size_hint=(None, None),
+                                          width=dp(72), height=dp(29))
+                equal.bind(on_release=lambda _btn, item_key=key: self.equal_allocate(item_key))
                 controls.add_widget(equal)
                 sub.add_widget(controls)
                 receipt_card.add_widget(sub)
-
+            receipt_card.bind(minimum_height=receipt_card.setter("height"))
             self.items_container.add_widget(receipt_card)
-
         self.recalculate_limits()
 
     def equal_allocate(self,key):
@@ -3424,6 +3069,23 @@ def load_friends_from_server():
     fetch_list("/api/friends", success)
 
 
+def load_friend_requests_from_server():
+    if not SESSION_STATE.get("token"):
+        return
+
+    def success(data):
+        if not isinstance(data, dict):
+            return
+        SESSION_STATE["friend_requests"] = data
+        root = App.get_running_app().root
+        if root.current == "friends":
+            screen = root.get_screen("friends")
+            screen.render_friend_requests()
+            screen.render_friends()
+
+    async_api("GET", "/api/friends/requests", None, success, lambda _err: None)
+
+
 def load_notifications_from_server():
     if not SESSION_STATE.get("token"):
         return
@@ -3434,17 +3096,27 @@ def load_notifications_from_server():
         old_ids = {n["id"] for n in SESSION_STATE.get("notifications", [])}
         SESSION_STATE["notifications"] = data
 
-        new_payment = next(
-            (n for n in data if n["id"] not in old_ids and n["kind"] == "payment_received"),
-            None,
-        )
+        had_existing = bool(old_ids)
+        new_events = [n for n in data if n["id"] not in old_ids and n.get("kind") in
+                      ("friend_request", "friend_request_accepted", "settlement_request", "payment_received")]
         app = App.get_running_app()
-        if new_payment:
-            app.notify_payment(new_payment)
+        if had_existing:
+            for notification in new_events:
+                app.notify_event(notification)
+        if SESSION_STATE.get("token"):
+            load_friend_requests_from_server()
 
         root = app.root
         if root.current == "notifications":
-            root.get_screen("notifications").render()
+            screen = root.get_screen("notifications")
+            screen.mark_all_read()
+            screen.render()
+        elif root.current == "home":
+            home = root.get_screen("home")
+            button = getattr(home, "notification_button", None)
+            if button is not None:
+                unread = sum(not bool(n.get("read")) for n in data)
+                button.text = f"알림 {unread}" if unread else "알림"
 
     fetch_list("/api/notifications", success)
 
@@ -3470,98 +3142,142 @@ def load_history_from_server():
 # APP
 # ============================================================
 class GuideScreen(Screen):
-    PAGES=(('정산을 시작해요','새 정산을 열고 영수증을 준비하세요.'),
-           ('영수증을 추가해요','카메라로 촬영하거나 갤러리에서 고르세요.'),
-           ('메뉴와 금액을 확인해요','사진에서 읽은 메뉴와 수량, 가격을 확인하세요.'),
-           ('함께 먹은 사람을 골라요','메뉴별로 각자가 먹은 수량을 나눠 주세요.'),
-           ('정산 링크를 보내요','사람별 부담액을 확인하고 링크를 공유하세요.'))
+    PAGES = (
+        ("영수증을 추가해요", "카메라로 촬영하거나 사진을 선택하세요."),
+        ("메뉴와 금액을 확인해요", "읽어 온 품목과 총액이 영수증과 맞는지 확인하세요."),
+        ("참여자를 입력해요", "이름을 입력하거나 친구 목록에서 추가하세요."),
+        ("먹은 수량을 나눠요", "메뉴마다 각자가 먹은 수량을 배분하세요."),
+        ("링크를 공유해요", "사람별 금액을 확인하고 정산 링크를 보내세요."),
+    )
 
     def on_enter(self):
-        self.page=0
+        self.page = 0
         self.render()
 
-    def close(self,*_):
-        self.manager.current=getattr(self,'back_to','home')
+    def close(self, *_):
+        self.manager.current = getattr(self, "back_to", "home")
 
     def render(self):
-        from kivy.uix.image import Image
         self.clear_widgets()
-        main=ref_box(padding=(dp(14),dp(8),dp(14),dp(15)),spacing=dp(6))
-        ref_header(main,'정산 가이드',self.close,f'{self.page+1} / 5')
-        middle=ref_box()
-        middle.add_widget(Widget(size_hint_y=.18))
-        middle.add_widget(Image(source=os.path.join(BASE_DIR,'assets',f'guide_{self.page+1}.png'),fit_mode='contain',size_hint_y=1))
-        title,text=self.PAGES[self.page]
-        ref_label(middle,title,22,True,align='center',min_height=36)
-        ref_label(middle,text,13,align='center',color=REF_MUTED)
-        middle.add_widget(Widget(size_hint_y=.25))
-        main.add_widget(middle)
-        row=BoxLayout(size_hint_y=None,height=dp(44),spacing=dp(9))
-        previous=ref_button(row,'이전',lambda *_:self.move(-1),REF_PALE,REF_MUTED,height=44)
-        previous.disabled=self.page==0
-        ref_button(row,'완료' if self.page==4 else '다음',lambda *_:self.move(1),REF_SKY,height=44)
-        main.add_widget(row)
+        main = ref_box(COLOR_BG, padding=(dp(16), dp(8)), spacing=dp(8))
+        ref_header(main, "정산 가이드", self.close, f"{self.page + 1} / 5")
+        body = ui_scroll(main)
+        number = ref_box(COLOR_PRIMARY_LIGHT, 8, size_hint_y=None,
+                         height=dp(54), padding=(dp(12), dp(8)))
+        ref_label(number, f"{self.page + 1:02d}", 20, True, color=COLOR_PRIMARY)
+        body.add_widget(number)
+        title, detail = self.PAGES[self.page]
+        ref_label(body, title, 22, True, min_height=38)
+        ref_label(body, detail, 14, color=COLOR_MUTED, min_height=48)
+        ref_gap(body, 10)
+        ref_label(body, "정산 순서", 13, True, color=COLOR_MUTED, min_height=24)
+        for index, (step_title, step_text) in enumerate(self.PAGES):
+            row = Card(orientation="horizontal", size_hint_y=None, height=dp(57),
+                       padding=(dp(11), dp(7)), spacing=dp(10))
+            mark = make_label(str(index + 1), 13, True,
+                              color=COLOR_PRIMARY if index == self.page else COLOR_MUTED,
+                              size_hint_x=None, width=dp(24), halign="center")
+            row.add_widget(mark)
+            copy = BoxLayout(orientation="vertical", spacing=dp(2))
+            ref_label(copy, step_title, 13, True, min_height=19)
+            ref_label(copy, step_text, 11, color=COLOR_MUTED, min_height=17)
+            row.add_widget(copy)
+            body.add_widget(row)
+        nav = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
+        previous = make_button("이전", size_hint_x=.4, height=dp(44))
+        previous.disabled = self.page == 0
+        previous.bind(on_release=lambda *_: self.move(-1))
+        next_button = make_primary_button("완료" if self.page == 4 else "다음",
+                                          size_hint_x=.6, height=dp(44))
+        next_button.bind(on_release=lambda *_: self.move(1))
+        nav.add_widget(previous)
+        nav.add_widget(next_button)
+        main.add_widget(nav)
         self.add_widget(main)
 
-    def move(self,delta):
-        step=self.page+delta
-        if 0<=step<5:
-            self.page=step
+    def move(self, delta):
+        next_page = self.page + delta
+        if 0 <= next_page < len(self.PAGES):
+            self.page = next_page
             self.render()
-        elif step==5:
+        elif next_page == len(self.PAGES):
             self.close()
 
 
 class HistoryScreen(Screen):
-    showing_detail=False
+    showing_detail = False
 
     def on_enter(self):
         self.render()
         load_history_from_server()
 
     def render(self):
-        self.showing_detail=False
+        self.showing_detail = False
         self.clear_widgets()
-        main=ref_box(REF_CANVAS,padding=(dp(15),dp(8)))
-        ref_header(main,'정산 내역',lambda *_:setattr(self.manager,'current','mypage'))
-        box=ui_scroll(main)
-        rows=SESSION_STATE.get('history') or []
+        main = ref_box(COLOR_BG, padding=(dp(16), dp(8)), spacing=dp(8))
+        ref_header(main, "정산 내역")
+        body = ui_scroll(main)
+        rows = sorted(SESSION_STATE.get("history") or [],
+                      key=lambda x: str(x.get("date", "")), reverse=True)
         if not rows:
-            ref_label(box,'표시할 정산 내역이 없어요.',14,align='center',color=REF_MUTED,min_height=70)
-        day=None
-        for item in sorted(rows,key=lambda x:str(x.get('date','')),reverse=True):
-            current=str(item.get('date') or '날짜 없음')[:10]
-            if day!=current:
-                ref_label(box,current.replace('-','.'),14,True)
-                day=current
-            ref_button(box,f"정산   ·   {ref_money(item.get('total'))}   ›\n영수증 {item.get('count',0)}장",
-                       lambda *_, entry=item:self.detail(entry),REF_WHITE,REF_INK,height=72,radius=10)
+            ref_label(body, "아직 정산 내역이 없어요.", 14, align="center",
+                      color=COLOR_MUTED, min_height=76)
+        month = None
+        for item in rows:
+            date = str(item.get("date") or "날짜 없음")[:10]
+            label = date[:7].replace("-", "년 ") + "월"
+            if label != month:
+                ref_label(body, label, 12, True, color=COLOR_MUTED, min_height=28)
+                month = label
+            row = Card(orientation="horizontal", size_hint_y=None, height=dp(67),
+                       spacing=dp(10), padding=(dp(12), dp(8)))
+            details = BoxLayout(orientation="vertical", spacing=dp(2))
+            ref_label(details, date.replace("-", "."), 12, color=COLOR_MUTED, min_height=18)
+            ref_label(details, f"영수증 {item.get('count', 0)}장", 14, True, min_height=22)
+            row.add_widget(details)
+            row.add_widget(make_label(ref_money(item.get("total")), 15, True,
+                                      size_hint_x=None, width=dp(108),
+                                      halign="right", valign="middle"))
+            row.bind(on_touch_up=lambda widget, touch, entry=item:
+                     self._open_detail(entry) if widget.collide_point(*touch.pos) else None)
+            body.add_widget(row)
+        app_bottom_nav(main, "history", self)
         self.add_widget(main)
 
+    def _open_detail(self, item):
+        self.detail(item)
+
     def detail(self, item):
-        self.showing_detail=True
+        self.showing_detail = True
         self.clear_widgets()
-        main=ref_box(REF_CANVAS,padding=(dp(15),dp(8)))
-        ref_header(main,'정산 상세',lambda *_:self.render())
-        box=ui_scroll(main)
-        hero=ref_panel(box)
-        ref_label(hero,ref_money(item.get('total')),27,True,align='center',min_height=46)
-        ref_label(hero,str(item.get('date') or '')[:16].replace('T',' '),13,align='center',color=REF_MUTED)
-        ref_label(box,'정산 정보',15,True)
-        card=ref_panel(box)
-        ref_label(card,f"영수증   {item.get('count',0)}장",14)
-        people = item.get('participants') or []
-        if people:
-            ref_label(card, '입금 완료   {}/{}명'.format(item.get('paid_count',0),len(people)),15,True,color=REF_BLUE)
-            ref_label(box, '참여자별 금액', 15, True)
-            for person in people:
-                line=ref_panel(box)
-                ref_label(line,str(person.get('name') or '참여자'),15,True)
-                paid=person.get('status')=='paid'
-                ref_label(line,ref_money(person.get('amount')) + ('   ·   입금 완료' if paid else '   ·   대기 중'),15,color=COLOR_SUCCESS if paid else REF_MUTED)
-        elif item.get('members'):
-            ref_label(card,', '.join(item['members']),14,color=REF_MUTED)
+        main = ref_box(COLOR_BG, padding=(dp(16), dp(8)), spacing=dp(8))
+        ref_header(main, "정산 상세", lambda *_: self.render())
+        body = ui_scroll(main)
+        summary = ref_box(COLOR_SURFACE, 8, size_hint_y=None,
+                          padding=(dp(14), dp(12)), spacing=dp(3))
+        ref_label(summary, ref_money(item.get("total")), 22, True, min_height=34)
+        ref_label(summary, str(item.get("date") or "")[:16].replace("T", " "),
+                  12, color=COLOR_MUTED, min_height=20)
+        body.add_widget(summary)
+        ref_label(body, "참여자별 금액", 14, True, min_height=28)
+        people = item.get("participants") or []
+        for person in people:
+            row = Card(orientation="horizontal", size_hint_y=None, height=dp(57),
+                       spacing=dp(8), padding=(dp(12), dp(7)))
+            copy = BoxLayout(orientation="vertical", spacing=dp(2))
+            ref_label(copy, str(person.get("name") or "참여자"), 14, True, min_height=20)
+            paid = person.get("status") == "paid"
+            ref_label(copy, "입금 완료" if paid else "대기 중", 11,
+                      color=COLOR_SUCCESS if paid else COLOR_MUTED, min_height=17)
+            row.add_widget(copy)
+            row.add_widget(make_label(ref_money(person.get("amount")), 14, True,
+                                      size_hint_x=None, width=dp(105), halign="right"))
+            body.add_widget(row)
+        if not people and item.get("members"):
+            ref_label(body, ", ".join(item["members"]), 13, color=COLOR_MUTED)
+        app_bottom_nav(main, "history", self)
         self.add_widget(main)
+
 
 def open_guide(screen):
     screen.manager.get_screen('guide').back_to=screen.name
@@ -3570,19 +3286,20 @@ def open_guide(screen):
 
 class LogoSplash(Screen):
     def on_enter(self):
-        from kivy.uix.image import Image
         self.clear_widgets()
-        page=ref_box()
+        page = ref_box(COLOR_BG, padding=dp(24))
         page.add_widget(Widget())
-        page.add_widget(Image(source=os.path.join(BASE_DIR,'assets','DCW_logo.png'),fit_mode='contain', size_hint_y=None,height=dp(108)))
-        ref_label(page,'DutchPay',24,True,align='center',color=REF_BLUE)
+        ref_logo(page)
+        ref_label(page, "영수증 정산을 간단하게", 13, align="center",
+                  color=COLOR_MUTED, min_height=28)
         page.add_widget(Widget())
         self.add_widget(page)
-        Clock.schedule_once(self.finish,1.5)
+        Clock.schedule_once(self.finish, 1)
 
-    def finish(self,*_):
-        if self.manager and self.manager.current==self.name:
-            self.manager.current='landing'
+    def finish(self, *_):
+        if self.manager and self.manager.current == self.name:
+            self.manager.current = "landing"
+
 
 
 class DutchPayApp(App):
@@ -3594,17 +3311,7 @@ class DutchPayApp(App):
         # 앱 배경
         # ====================================================
 
-        Window.clearcolor = (
-
-            1,
-
-            1,
-
-            1,
-
-            1,
-
-        )
+        Window.clearcolor = COLOR_BG
 
         # ====================================================
         # Android 안전 영역 관리자
@@ -4000,15 +3707,15 @@ class DutchPayApp(App):
         if SESSION_STATE.get('token'):
             load_notifications_from_server()
 
-    def notify_payment(self, notification):
+    def notify_event(self, notification):
         message = notification["message"]
         show_toast(message)
 
         if plyer_notification is not None:
             try:
                 plyer_notification.notify(
-                    title="더치페이 입금 알림",
-                    message="입금이 확인됐어요",
+                    title=notification.get("title", "DutchPay 알림"),
+                    message=message,
                     app_name="더치페이",
                     timeout=5,
                 )

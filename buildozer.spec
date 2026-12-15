@@ -32,7 +32,7 @@ source.exclude_patterns = server.py,validation.py,ocr_service.py,oauth_entry.py,
 # Kivy / HTTPS / OCR / 카메라 / Android 연동
 # ============================================================
 
-requirements = python3,kivy,requests,urllib3,certifi,pillow,plyer,pyjnius,android
+requirements = python3,kivy,requests,urllib3,certifi,pillow,qrcode,plyer,pyjnius,android
 
 
 # ============================================================
@@ -87,7 +87,7 @@ android.skip_update = True
 # 카카오 로그인 Auth Tab / Custom Tabs
 # ============================================================
 
-android.gradle_dependencies = androidx.core:core:1.12.0,com.google.firebase:firebase-messaging:24.0.0,androidx.browser:browser:1.9.0
+android.gradle_dependencies = androidx.core:core:1.12.0,com.google.firebase:firebase-messaging:24.0.0,androidx.browser:browser:1.9.0,com.google.android.gms:play-services-code-scanner:16.1.0
 
 
 # ============================================================
