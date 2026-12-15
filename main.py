@@ -1786,7 +1786,9 @@ class FriendsScreen(Screen):
                 __javacontext__ = "app"
                 @java_method("(Ljava/lang/Exception;)V")
                 def onFailure(self, error):
-                    Clock.schedule_once(lambda _dt: show_message("QR 스캔", str(error)), 0)
+                    Clock.schedule_once(lambda _dt: show_message(
+                        "QR 스캔", "스캐너를 준비하지 못했어요. Google Play 서비스와 인터넷 연결을 확인한 뒤 다시 시도해 주세요."
+                    ), 0)
 
             self._qr_success_listener = ScanSuccess()
             self._qr_failure_listener = ScanFailure()
