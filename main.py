@@ -819,9 +819,6 @@ class HomeScreen(Screen):
                 nav.add_widget(nav_button)
 
             shell.add_widget(nav)
-            for label, dest in [('친구','friends'),('전체 내역','history'),('내 정보','mypage')]:
-                ref_button(nav, label, lambda *_,d=dest:self.go(d), REF_WHITE, REF_INK)
-            shell.add_widget(nav)
             self.add_widget(shell)
         self.greeting.text = str(user.get('name') or '더치페이') + '님, 안녕하세요'
         self.update_history()
