@@ -251,11 +251,13 @@ class KakaoLoginFlow:
 
     }
 
-    def __init__(self, screen, ui):
+    def __init__(self, screen, ui, vendor="kakao"):
 
         self.screen = screen
 
         self.ui = ui
+
+        self.vendor = vendor if vendor in ("kakao", "google") else "kakao"
 
         self.state = "idle"
 
@@ -719,7 +721,7 @@ class KakaoLoginFlow:
 
                 "assets",
 
-                "kakao_login.png",
+                self.vendor + "_login.png",
 
             )
 
@@ -749,7 +751,7 @@ class KakaoLoginFlow:
 
                 )
 
-            title = "카카오로 로그인 중"
+            title = ("카카오" if self.vendor == "kakao" else "Google") + "로 로그인 중"
 
             description = (
 
@@ -784,7 +786,7 @@ class KakaoLoginFlow:
 
             )
 
-            title = "카카오 인증이 완료되었어요"
+            title = ("카카오" if self.vendor == "kakao" else "Google") + " 인증이 완료되었어요"
 
             description = "이용약관을 확인할게요."
 
@@ -1811,7 +1813,7 @@ class KakaoLoginFlow:
                     response = session.post(
 
                         base
-                        + "/api/auth/kakao/"
+                        + "/api/auth/" + self.vendor + "/"
                         + endpoint,
 
                         json=payload,
@@ -1922,7 +1924,7 @@ class KakaoLoginFlow:
 
                     base
 
-                    + "/api/auth/kakao/authorize?state="
+                    + "/api/auth/" + self.vendor + "/authorize?state="
 
                     + state
 

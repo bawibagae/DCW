@@ -521,7 +521,8 @@ def ui_action(box, text, handler, primary=False):
 
 
 def ui_scroll(main):
-    scroll = ScrollView(do_scroll_x=False)
+    # Kivy's default vertical scrollbar appears as a thin gray line on Android.
+    scroll = ScrollView(do_scroll_x=False, bar_width=0)
     box = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(10))
     box.bind(minimum_height=box.setter('height'))
     scroll.add_widget(box)
@@ -1775,42 +1776,17 @@ class LoginScreen(Screen):
 
             return
 
-        # ====================================================
-        # 카카오 로그인 전용 처리
-        # ====================================================
-
-        if vendor == "kakao":
-
-            flow = None
-
-            try:
-
-                flow = KakaoLoginFlow(
-
-                    self,
-
-                    sys.modules[__name__],
-
-                )
-
-                self._kakao = flow
-
-                flow.start()
-
-            except Exception:
-
-                self.cancel_social()
-
-                show_message(
-
-                    "로그인을 완료하지 못했어요",
-
-                    "로그인 화면을 열지 못했어요.\n"
-                    "잠시 후 다시 시도해 주세요.",
-
-                )
-
-            return
+        # Both providers use the same in-app login dialog and return flow.
+        flow = None
+        try:
+            flow = KakaoLoginFlow(self, sys.modules[__name__], vendor=vendor)
+            self._kakao = flow
+            flow.start()
+        except Exception:
+            self.cancel_social()
+            show_message("로그인을 완료하지 못했어요",
+                         "로그인 화면을 열지 못했어요.\n잠시 후 다시 시도해 주세요.")
+        return
 
         # ====================================================
         # 기존 Google 로그인 처리
