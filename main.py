@@ -40,6 +40,10 @@ from kivy.uix.spinner import Spinner, SpinnerOption
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
 from kivy.utils import get_color_from_hex
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.image import Image
+from kivy.core.text import Label as CoreLabel
+from dcw_safe_area import AndroidSafeArea
 
 try:
     from plyer import camera as plyer_camera
@@ -700,7 +704,120 @@ class HomeScreen(Screen):
             body.add_widget(row)
             self.recent = ref_panel(body)
             ref_button(body, '정산 방법 보기', lambda *_: open_guide(self), REF_CANVAS, REF_MUTED)
-            nav = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(6))
+            # ================================================
+            # 하단 내비게이션
+            # Android 시스템 영역은 Safe Area에서 처리하고
+            # 여기서는 앱 내부 디자인 여백만 적용한다.
+            # ================================================
+
+            nav = ref_box(
+
+                REF_WHITE,
+
+                radius=16,
+
+                orientation="horizontal",
+
+                size_hint_y=None,
+
+                height=dp(68),
+
+                padding=(
+
+                    dp(6),
+
+                    dp(8),
+
+                    dp(6),
+
+                    dp(8),
+
+                ),
+
+                spacing=dp(5),
+
+            )
+
+            nav_items = (
+
+                ("친구", "friends"),
+
+                ("전체 내역", "history"),
+
+                ("내 정보", "mypage"),
+
+            )
+
+            for label, dest in nav_items:
+
+                nav_button = SoftButton(
+
+                    REF_WHITE,
+
+                    role="ghost",
+
+                    radius=10,
+
+                    text=label,
+
+                    font_name=FONT_BOLD,
+
+                    font_size=dp(14),
+
+                    color=REF_INK,
+
+                    size_hint=(1, None),
+
+                    height=dp(52),
+
+                    halign="center",
+
+                    valign="middle",
+
+                    shorten=True,
+
+                    shorten_from="right",
+
+                    max_lines=1,
+
+                )
+
+                nav_button.bind(
+
+                    size=lambda widget, value: setattr(
+
+                        widget,
+
+                        "text_size",
+
+                        (
+
+                            max(
+
+                                dp(1),
+
+                                value[0] - dp(6),
+
+                            ),
+
+                            value[1],
+
+                        ),
+
+                    )
+
+                )
+
+                nav_button.bind(
+
+                    on_release=lambda _button, d=dest:
+                        self.go(d)
+
+                )
+
+                nav.add_widget(nav_button)
+
+            shell.add_widget(nav)
             for label, dest in [('친구','friends'),('전체 내역','history'),('내 정보','mypage')]:
                 ref_button(nav, label, lambda *_,d=dest:self.go(d), REF_WHITE, REF_INK)
             shell.add_widget(nav)
@@ -761,24 +878,381 @@ def auth_submit(screen, button, path, payload, success):
     async_api("POST",path,payload,ok,fail,auth=False)
 
 
-def social_provider_button(box, vendor, title, tone, callback):
-    from kivy.uix.image import Image as ProviderImage
-    button = ref_button(box, '', callback, tone, REF_INK, height=52)
-    caption = make_label(title, 14, True, color=REF_INK, size_hint=(None, None))
-    button.add_widget(caption)
-    icon = ProviderImage(source=os.path.join(BASE_DIR, 'assets', vendor + '_login.png'),
-                         size_hint=(None,None), size=(dp(23),dp(23)), mipmap=True)
-    button.add_widget(icon)
+def social_provider_button(
+    box,
+    vendor,
+    title,
+    tone,
+    callback,
+):
+
+    # ========================================================
+    # 로그인 버튼
+    # ========================================================
+
+    is_google = vendor == "google"
+
+    text_color = (
+
+        get_color_from_hex("#1F1F1F")
+
+        if is_google
+
+        else get_color_from_hex("#191919")
+
+    )
+
+    button = SoftButton(
+
+        tone,
+
+        role="secondary" if is_google else "primary",
+
+        radius=12,
+
+        text="",
+
+        font_name=FONT_BOLD,
+
+        font_size=dp(15),
+
+        color=text_color,
+
+        size_hint=(1, None),
+
+        height=dp(54),
+
+    )
+
+    button.bind(on_release=callback)
+
+    box.add_widget(button)
+
+    # ========================================================
+    # 버튼 내부 전체를 사용하는 중앙 정렬 컨테이너
+    # ========================================================
+
+    anchor = AnchorLayout(
+
+        anchor_x="center",
+
+        anchor_y="center",
+
+        size_hint=(None, None),
+
+        padding=0,
+
+    )
+
+    button.add_widget(anchor)
+
+    # ========================================================
+    # 아이콘과 글자를 하나의 그룹으로 묶는다.
+    # ========================================================
+
+    group = BoxLayout(
+
+        orientation="horizontal",
+
+        size_hint=(None, None),
+
+        spacing=dp(9),
+
+        padding=0,
+
+        height=dp(32),
+
+    )
+
+    anchor.add_widget(group)
+
+    # ========================================================
+    # 카카오 / Google 공식 이미지
+    # ========================================================
+
+    icon_path = os.path.join(
+
+        BASE_DIR,
+
+        "assets",
+
+        vendor + "_login.png",
+
+    )
+
+    has_icon = os.path.isfile(icon_path)
+
+    icon = Image(
+
+        source=icon_path if has_icon else "",
+
+        size_hint=(None, None),
+
+        size=(dp(22), dp(22)),
+
+        fit_mode="contain",
+
+        mipmap=True,
+
+        pos_hint={"center_y": 0.5},
+
+    )
+
+    if has_icon:
+
+        group.add_widget(icon)
+
+    else:
+
+        group.spacing = 0
+
+    # ========================================================
+    # 로그인 문구
+    # ========================================================
+
+    caption = Label(
+
+        text=title,
+
+        font_name=FONT_BOLD,
+
+        font_size=dp(15),
+
+        color=text_color,
+
+        size_hint=(None, None),
+
+        height=dp(32),
+
+        halign="center",
+
+        valign="middle",
+
+        shorten=True,
+
+        shorten_from="right",
+
+        max_lines=1,
+
+        pos_hint={"center_y": 0.5},
+
+    )
+
+    group.add_widget(caption)
+
+    # 기존 로그인 처리 코드와의 호환성 유지
+
     button.provider_icon = icon
-    def place(*_):
-        width=max(dp(20), caption.texture_size[0])
-        x=button.center_x-(dp(31)+width)/2
-        icon.pos=(x,button.center_y-dp(11.5))
-        caption.size=(width,button.height)
-        caption.pos=(x+dp(31),button.y)
-    caption.bind(texture_size=place)
-    button.bind(pos=place,size=place)
-    place()
+
+    button.provider_caption = caption
+
+    button.provider_group = group
+
+    # ========================================================
+    # 문구의 실제 렌더링 너비 측정
+    # ========================================================
+
+    def measure_text(font_size):
+
+        probe = CoreLabel(
+
+            text=title,
+
+            font_name=FONT_BOLD,
+
+            font_size=font_size,
+
+        )
+
+        probe.refresh()
+
+        if probe.texture is None:
+
+            return dp(130)
+
+        return probe.texture.size[0] + dp(4)
+
+    normal_font = dp(15)
+
+    compact_font = dp(13)
+
+    normal_width = measure_text(normal_font)
+
+    compact_width = measure_text(compact_font)
+
+    # ========================================================
+    # 중앙 정렬 및 화면 크기 대응
+    # ========================================================
+
+    def update_layout(*_):
+
+        # SoftButton은 Layout이 아니므로
+        # 내부 AnchorLayout의 크기와 위치를 직접 동기화한다.
+
+        anchor.pos = button.pos
+
+        anchor.size = button.size
+
+        available_width = max(
+
+            0,
+
+            button.width - dp(24),
+
+        )
+
+        available_height = max(
+
+            0,
+
+            button.height - dp(8),
+
+        )
+
+        icon_size = min(
+
+            dp(22),
+
+            available_height,
+
+            available_width * 0.22,
+
+        ) if has_icon else 0
+
+        gap = (
+
+            min(dp(9), available_width * 0.08)
+
+            if has_icon
+
+            else 0
+
+        )
+
+        text_available = max(
+
+            0,
+
+            available_width - icon_size - gap,
+
+        )
+
+        if normal_width <= text_available:
+
+            font_size = normal_font
+
+            wanted_width = normal_width
+
+        else:
+
+            font_size = compact_font
+
+            wanted_width = compact_width
+
+        text_width = min(
+
+            wanted_width,
+
+            text_available,
+
+        )
+
+        group_height = min(
+
+            dp(34),
+
+            available_height,
+
+        )
+
+        group.spacing = gap
+
+        group.size = (
+
+            icon_size + gap + text_width,
+
+            group_height,
+
+        )
+
+        if has_icon:
+
+            icon.size = (
+
+                icon_size,
+
+                icon_size,
+
+            )
+
+        caption.font_size = font_size
+
+        caption.size = (
+
+            text_width,
+
+            group_height,
+
+        )
+
+        caption.text_size = (
+
+            text_width,
+
+            group_height,
+
+        )
+
+        # 버튼 크기가 결정되기 전에는 표시하지 않는다.
+
+        group.opacity = (
+
+            1
+
+            if text_available > dp(20)
+
+            else 0
+
+        )
+
+    # ========================================================
+    # 비활성화 상태 표현
+    # ========================================================
+
+    def update_state(*_):
+
+        anchor.opacity = (
+
+            0.55
+
+            if button.disabled
+
+            else 1
+
+        )
+
+    button.bind(
+
+        pos=update_layout,
+
+        size=update_layout,
+
+        disabled=update_state,
+
+    )
+
+    update_layout()
+
+    update_state()
+
+    Clock.schedule_once(
+
+        update_layout,
+
+        0,
+
+    )
+
     return button
 
 
@@ -791,34 +1265,430 @@ class LoginScreen(Screen):
         self.build_ui()
 
     def build_ui(self):
-        shell=ref_box(padding=(dp(18),dp(8)))
-        main=ui_scroll(shell)
-        main.spacing=dp(5)
+
+        self.clear_widgets()
+
+        # ====================================================
+        # 로그인 화면 기본 레이아웃
+        # ====================================================
+
+        shell = ref_box(
+
+            REF_WHITE,
+
+            padding=(
+
+                dp(20),
+
+                dp(12),
+
+                dp(20),
+
+                dp(12),
+
+            ),
+
+        )
+
+        # ====================================================
+        # 작은 화면에서도 하단까지 스크롤 가능
+        # ====================================================
+
+        main = ui_scroll(shell)
+
+        main.spacing = dp(7)
+
+        # ====================================================
+        # 앱 로고
+        # ====================================================
+
         ref_logo(main)
-        ref_gap(main,27)
-        ref_label(main,'더치페이 로그인',24,True,align='center',min_height=44)
-        ref_gap(main,12)
-        self.email_input=ref_field(main,'이메일','이메일을 입력하세요',input_type='mail')
-        self.pw_input=ref_field(main,'비밀번호','비밀번호를 입력하세요',password=True)
-        self.pw_input.bind(on_text_validate=lambda *_:self.do_login(self.login_button))
-        ref_gap(main,8)
-        self.login_button=ref_button(main,'로그인',self.do_login)
-        ref_label(main,'아직 계정이 없나요?',12,align='center',color=REF_MUTED)
-        ref_button(main,'회원가입',lambda *_:setattr(self.manager,'current','signup'),
-                   get_color_from_hex('#F3F3F3'),REF_INK)
-        ref_gap(main,3)
+
+        ref_gap(main, 22)
+
+        # ====================================================
+        # 로그인 제목
+        # ====================================================
+
+        ref_label(
+
+            main,
+
+            "더치페이 로그인",
+
+            24,
+
+            True,
+
+            align="center",
+
+            min_height=44,
+
+        )
+
+        ref_gap(main, 12)
+
+        # ====================================================
+        # 이메일 입력
+        # ====================================================
+
+        self.email_input = ref_field(
+
+            main,
+
+            "이메일",
+
+            "이메일을 입력하세요",
+
+            input_type="mail",
+
+        )
+
+        # ====================================================
+        # 비밀번호 입력
+        # ====================================================
+
+        self.pw_input = ref_field(
+
+            main,
+
+            "비밀번호",
+
+            "비밀번호를 입력하세요",
+
+            password=True,
+
+        )
+
+        self.email_input.bind(
+
+            on_text_validate=lambda *_: setattr(
+
+                self.pw_input,
+
+                "focus",
+
+                True,
+
+            )
+
+        )
+
+        self.pw_input.bind(
+
+            on_text_validate=lambda *_: self.do_login(
+
+                self.login_button
+
+            )
+
+        )
+
+        ref_gap(main, 8)
+
+        # ====================================================
+        # 이메일 로그인 버튼
+        # ====================================================
+
+        self.login_button = ref_button(
+
+            main,
+
+            "로그인",
+
+            self.do_login,
+
+            REF_BLUE,
+
+            REF_WHITE,
+
+            height=54,
+
+            radius=12,
+
+        )
+
+        # ====================================================
+        # 회원가입
+        # ====================================================
+
+        ref_label(
+
+            main,
+
+            "아직 계정이 없나요?",
+
+            12,
+
+            align="center",
+
+            color=REF_MUTED,
+
+            min_height=26,
+
+        )
+
+        ref_button(
+
+            main,
+
+            "회원가입",
+
+            lambda *_: setattr(
+
+                self.manager,
+
+                "current",
+
+                "signup",
+
+            ),
+
+            get_color_from_hex("#F3F3F3"),
+
+            REF_INK,
+
+            height=52,
+
+            radius=12,
+
+        )
+
+        ref_gap(main, 10)
+
+        # ====================================================
+        # 간편 로그인 구분선
+        # ====================================================
+
+        divider = BoxLayout(
+
+            orientation="horizontal",
+
+            size_hint_y=None,
+
+            height=dp(28),
+
+            spacing=dp(12),
+
+        )
+
+        def make_divider_line():
+
+            line_widget = Widget()
+
+            with line_widget.canvas:
+
+                Color(*COLOR_BORDER)
+
+                line = Rectangle(
+
+                    size=(0, dp(1)),
+
+                )
+
+            def redraw(*_):
+
+                line.pos = (
+
+                    line_widget.x,
+
+                    line_widget.center_y,
+
+                )
+
+                line.size = (
+
+                    line_widget.width,
+
+                    dp(1),
+
+                )
+
+            line_widget.bind(
+
+                pos=redraw,
+
+                size=redraw,
+
+            )
+
+            redraw()
+
+            return line_widget
+
+        divider.add_widget(
+
+            make_divider_line()
+
+        )
+
+        divider.add_widget(
+
+            make_label(
+
+                "간편 로그인",
+
+                12,
+
+                True,
+
+                color=COLOR_MUTED,
+
+                size_hint_x=None,
+
+                width=dp(80),
+
+                halign="center",
+
+                valign="middle",
+
+            )
+
+        )
+
+        divider.add_widget(
+
+            make_divider_line()
+
+        )
+
+        main.add_widget(divider)
+
+        ref_gap(main, 3)
+
+        # ====================================================
+        # 소셜 로그인
+        # ====================================================
+
         self.social_buttons = {}
-        for vendor,title,tone in (('kakao','카카오로 로그인',get_color_from_hex('#FEE500')),('google','Google로 로그인',get_color_from_hex('#FFFFFF'))):
-            self.social_buttons[vendor] = social_provider_button(main,vendor,title,tone,
-                lambda _,provider=vendor:self.social_login(provider))
-        self.social_status=ref_label(main,'',12,align='center',color=REF_MUTED,min_height=0)
-        cancel=ref_button(main,'소셜 로그인 취소',lambda *_:self.cancel_social(),REF_WHITE,REF_MUTED,height=38)
-        def status_changed(_,text):
-            cancel.height=dp(38 if text else 0)
-            cancel.disabled=not bool(text)
-            cancel.opacity=1 if text else 0
-        self.social_status.bind(text=status_changed)
-        status_changed(self.social_status,'')
+
+        providers = (
+
+            (
+
+                "kakao",
+
+                "카카오로 로그인",
+
+                get_color_from_hex("#FEE500"),
+
+            ),
+
+            (
+
+                "google",
+
+                "Google로 로그인",
+
+                get_color_from_hex("#FFFFFF"),
+
+            ),
+
+        )
+
+        for vendor, title, tone in providers:
+
+            self.social_buttons[vendor] = (
+
+                social_provider_button(
+
+                    main,
+
+                    vendor,
+
+                    title,
+
+                    tone,
+
+                    lambda _, provider=vendor:
+                        self.social_login(provider),
+
+                )
+
+            )
+
+        # ====================================================
+        # 로그인 진행 상태
+        # ====================================================
+
+        self.social_status = ref_label(
+
+            main,
+
+            "",
+
+            12,
+
+            align="center",
+
+            color=REF_MUTED,
+
+            min_height=0,
+
+        )
+
+        cancel = ref_button(
+
+            main,
+
+            "소셜 로그인 취소",
+
+            lambda *_: self.cancel_social(),
+
+            REF_WHITE,
+
+            REF_MUTED,
+
+            height=44,
+
+            radius=10,
+
+        )
+
+        def status_changed(_, text):
+
+            visible = bool(text)
+
+            cancel.height = (
+
+                dp(44)
+
+                if visible
+
+                else 0
+
+            )
+
+            cancel.disabled = not visible
+
+            cancel.opacity = (
+
+                1
+
+                if visible
+
+                else 0
+
+            )
+
+        self.social_status.bind(
+
+            text=status_changed
+
+        )
+
+        status_changed(
+
+            self.social_status,
+
+            "",
+
+        )
+
+        # 시스템 안전 영역과 별개의 디자인 여백
+
+        ref_gap(main, 16)
+
         self.add_widget(shell)
 
     def on_leave(self, *_):
@@ -2744,23 +3614,158 @@ class LogoSplash(Screen):
 
 class DutchPayApp(App):
     def build(self):
+
         self.title = "영수증 더치페이"
-        sm = ScreenManager(transition=SlideTransition(duration=0.16))
-        sm.add_widget(LogoSplash(name="logo_splash"))
-        sm.add_widget(LandingScreen(name="landing"))
-        sm.add_widget(GuideScreen(name="guide"))
-        sm.add_widget(HistoryScreen(name="history"))
-        sm.add_widget(HomeScreen(name="home"))
-        sm.add_widget(LoginScreen(name="login"))
-        sm.add_widget(SignupScreen(name="signup"))
-        sm.add_widget(TermsConsentScreen(name="terms"))
-        sm.add_widget(MyPageScreen(name="mypage"))
-        sm.add_widget(FriendsScreen(name="friends"))
-        sm.add_widget(NotificationsScreen(name="notifications"))
-        sm.add_widget(CameraScreen(name="camera"))
-        sm.add_widget(SettleScreen(name="settle"))
-        Window.bind(on_keyboard=self.handle_back_key)
+
+        # ====================================================
+        # 앱 배경
+        # ====================================================
+
+        Window.clearcolor = (
+
+            1,
+
+            1,
+
+            1,
+
+            1,
+
+        )
+
+        # ====================================================
+        # Android 안전 영역 관리자
+        # ====================================================
+
+        self.safe_area = AndroidSafeArea()
+
+        # ====================================================
+        # 기존 ScreenManager 구조 유지
+        # ====================================================
+
+        sm = ScreenManager(
+
+            transition=SlideTransition(
+
+                duration=0.16
+
+            )
+
+        )
+
+        sm.add_widget(
+
+            LogoSplash(name="logo_splash")
+
+        )
+
+        sm.add_widget(
+
+            LandingScreen(name="landing")
+
+        )
+
+        sm.add_widget(
+
+            GuideScreen(name="guide")
+
+        )
+
+        sm.add_widget(
+
+            HistoryScreen(name="history")
+
+        )
+
+        sm.add_widget(
+
+            HomeScreen(name="home")
+
+        )
+
+        sm.add_widget(
+
+            LoginScreen(name="login")
+
+        )
+
+        sm.add_widget(
+
+            SignupScreen(name="signup")
+
+        )
+
+        sm.add_widget(
+
+            TermsConsentScreen(name="terms")
+
+        )
+
+        sm.add_widget(
+
+            MyPageScreen(name="mypage")
+
+        )
+
+        sm.add_widget(
+
+            FriendsScreen(name="friends")
+
+        )
+
+        sm.add_widget(
+
+            NotificationsScreen(name="notifications")
+
+        )
+
+        sm.add_widget(
+
+            CameraScreen(name="camera")
+
+        )
+
+        sm.add_widget(
+
+            SettleScreen(name="settle")
+
+        )
+
+        # ====================================================
+        # Android 뒤로 가기
+        # ====================================================
+
+        Window.bind(
+
+            on_keyboard=self.handle_back_key
+
+        )
+
+        # 화면 전환 후 안전 영역 재확인
+
+        sm.bind(
+
+            current=self._refresh_safe_area
+
+        )
+
         return sm
+
+    def _refresh_safe_area(self, *_):
+
+        safe_area = getattr(
+
+            self,
+
+            "safe_area",
+
+            None,
+
+        )
+
+        if safe_area is not None:
+
+            safe_area.refresh()
 
     def handle_back_key(self, window, key, *args):
 
@@ -2920,22 +3925,98 @@ class DutchPayApp(App):
 
         return False
 
+    def on_start(self):
+
+        # ====================================================
+        # 알림 초기화
+        # ====================================================
+
+        self._notification_event = None
+
+        # ====================================================
+        # Android 안전 영역 적용
+        # ====================================================
+
+        if hasattr(self, "safe_area"):
+
+            self.safe_area.start()
+
+        # ====================================================
+        # 기존 로그인 세션 알림 처리
+        # ====================================================
+
+        if SESSION_STATE["current_user"]:
+
+            self.start_notification_polling()
+
     def on_pause(self):
-        # Keep the Kivy app and pending OAuth attempt alive during the browser handoff.
+
+        # 카카오 로그인 / Google 로그인 /
+        # 카메라 / 갤러리 전환 시 앱 유지
+
         return True
 
+    def on_resume(self):
+
+        # 카카오 로그인, Google 로그인,
+        # 카메라, 갤러리에서 복귀한 경우
+        # Android 시스템 영역을 다시 확인한다.
+
+        if hasattr(self, "safe_area"):
+
+            self.safe_area.resume()
+
     def on_stop(self):
+
+        # ====================================================
+        # 안전 영역 이벤트 정리
+        # ====================================================
+
+        if hasattr(self, "safe_area"):
+
+            self.safe_area.stop()
+
+        # ====================================================
+        # 기존 로그인 작업 정리
+        # ====================================================
+
         if self.root:
-            self.root.get_screen('login').cancel_social()
-        Window.unbind(on_keyboard=self.handle_back_key)
-        event = getattr(self, "_notification_event", None)
+
+            self.root.get_screen(
+
+                "login"
+
+            ).cancel_social()
+
+        # ====================================================
+        # 키보드 이벤트 정리
+        # ====================================================
+
+        Window.unbind(
+
+            on_keyboard=self.handle_back_key
+
+        )
+
+        # ====================================================
+        # Firebase 및 알림 폴링 이벤트 정리
+        # ====================================================
+
+        event = getattr(
+
+            self,
+
+            "_notification_event",
+
+            None,
+
+        )
+
         if event is not None:
+
             event.cancel()
 
-    def on_start(self):
-        self._notification_event = None
-        if SESSION_STATE["current_user"]:
-            self.start_notification_polling()
+            self._notification_event = None
 
     def start_notification_polling(self):
         if self._notification_event is not None:
