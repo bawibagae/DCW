@@ -243,6 +243,10 @@ class KakaoLoginFlow:
         "existing":
             "기존 가입 방식으로 로그인해 주세요.",
 
+        "nickname_consent_required":
+            "카카오 닉네임 제공에 동의해야 로그인할 수 있어요.\n"
+            "카카오 인증 화면에서 프로필 정보 동의를 허용해 주세요.",
+
         "invalid":
             "인증 결과를 확인하지 못했어요.",
 
@@ -1510,6 +1514,8 @@ class KakaoLoginFlow:
 
                         received,
 
+                        self.vendor,
+
                     )
 
                 ):
@@ -1864,6 +1870,8 @@ class KakaoLoginFlow:
 
                             "existing",
 
+                            "nickname_consent_required",
+
                             "timeout",
 
                             "cancelled",
@@ -1937,13 +1945,10 @@ class KakaoLoginFlow:
                 # 신규 서버만 Auth Tab 복귀 기능 사용
 
                 target = (
-
-                    return_uri(base, state)
-
-                    if prepared.get("kakao_ui") == 1
-
+                    return_uri(base, state, self.vendor)
+                    if (prepared.get("auth_tab") == 1 or
+                            (self.vendor == "kakao" and prepared.get("kakao_ui") == 1))
                     else None
-
                 )
 
                 if job.is_set():

@@ -125,11 +125,10 @@ def register_oauth(app, db):
 
         }
 
-        # 신규 카카오 인증 탭 기능 지원 여부
-
+        # App-supported Auth Tab return flow is available for both providers.
+        result["auth_tab"] = 1
         if provider == "kakao":
-
-            result["kakao_ui"] = 1
+            result["kakao_ui"] = 1  # Keep compatibility with older app builds.
 
         return jsonify(result)
 
@@ -151,6 +150,10 @@ def register_oauth(app, db):
         form = dict(client_id=client, redirect_uri=uri, response_type='code', state=state)
         if provider == 'google':
             form.update(scope='openid email profile', prompt='select_account')
+        else:
+            # Explicitly request Kakao's nickname consent item so it is included
+            # in the user profile returned to the app.
+            form['scope'] = 'profile_nickname'
         response = redirect(
 
             auth + "?" + urlencode(form)
@@ -187,38 +190,17 @@ def register_oauth(app, db):
 
         )
 
-        # Android 카카오 Auth Tab 여부 저장
-        # 임의의 URL을 입력받지 않는다.
-
-        if provider == "kakao":
-
-            ui_mode = request.args.get(
-
-                "ui",
-
-                "",
-
+        # Auth Tab return mode is enabled only by the app's fixed query flag.
+        if request.args.get("ui") == "tab":
+            response.set_cookie(
+                "dcw_ui_" + state,
+                "tab",
+                max_age=300,
+                secure=True,
+                httponly=True,
+                samesite="Lax",
+                path=callback_path,
             )
-
-            if ui_mode == "tab":
-
-                response.set_cookie(
-
-                    "dcw_ui_" + state,
-
-                    "tab",
-
-                    max_age=300,
-
-                    secure=True,
-
-                    httponly=True,
-
-                    samesite="Lax",
-
-                    path=callback_path,
-
-                )
 
         return response
 
@@ -263,15 +245,10 @@ def register_oauth(app, db):
             if not isinstance(subject, (str,int)) or not subject:
                 raise ValueError('Missing account identifier')
             sub_hash = hashlib.sha256(str(subject).encode()).hexdigest()
-            nickname = (
-
-                kakao_nickname(profile)
-
-                if provider == "kakao"
-
-                else None
-
-            )
+            nickname = kakao_nickname(profile) if provider == "kakao" else None
+            if provider == "kakao" and not nickname:
+                failure = "nickname_consent_required"
+                raise ValueError("Kakao nickname consent is required")
 
             name = (
 
@@ -335,31 +312,12 @@ def register_oauth(app, db):
             conn.execute("UPDATE oauth_pending SET status=? WHERE state=? AND status='working'",(failure,state))
             conn.commit()
             message = '로그인을 완료하지 못했습니다. DCW 앱에서 확인해 주세요.'
-        # ====================================================
-        # Android 카카오 인증 탭 복귀
-        # ====================================================
-
-        if provider == "kakao":
-
-            ui_mode = request.cookies.get(
-
-                "dcw_ui_" + state,
-
-                "",
-
-            )
-
-            if ui_mode == "tab":
+        # Return from the secure Auth Tab to the app without exposing tokens.
+        if request.cookies.get("dcw_ui_" + state, "") == "tab":
 
                 try:
 
-                    target = return_uri(
-
-                        get_callback_uri("kakao"),
-
-                        state,
-
-                    )
+                    target = return_uri(get_callback_uri(provider), state, provider)
 
                 except ValueError:
 
@@ -382,11 +340,7 @@ def register_oauth(app, db):
 
                 )
 
-                callback_path = (
-
-                    "/api/auth/kakao/callback"
-
-                )
+                callback_path = "/api/auth/" + provider + "/callback"
 
                 response.delete_cookie(
 
@@ -510,6 +464,12 @@ def register_oauth(app, db):
 
                 reason="denied",
 
+            ), 400
+
+        if provider == "kakao" and status == "nickname_consent_required":
+            return jsonify(
+                error="카카오 닉네임 제공 동의가 필요합니다.",
+                reason="nickname_consent_required",
             ), 400
 
         # ====================================================

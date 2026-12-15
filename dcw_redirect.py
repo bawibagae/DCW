@@ -15,7 +15,7 @@ def valid_state(state):
     )
 
 
-def return_uri(base_url, state):
+def return_uri(base_url, state, provider="kakao"):
 
     if not isinstance(base_url, str):
         raise ValueError("Invalid server URL")
@@ -32,27 +32,27 @@ def return_uri(base_url, state):
     ):
         raise ValueError("Invalid HTTPS configuration")
 
-    if not valid_state(state):
+    if not valid_state(state) or provider not in ("kakao", "google"):
         raise ValueError("Invalid OAuth state")
 
     marker = hashlib.sha256(
-        ("dcw-kakao-return:" + state).encode("ascii")
+        ("dcw-" + provider + "-return:" + state).encode("ascii")
     ).hexdigest()
 
     return (
         APP_SCHEME
-        + ":/oauth/kakao/"
+        + ":/oauth/" + provider + "/"
         + marker
     )
 
 
-def verify_return_uri(base_url, state, received_uri):
+def verify_return_uri(base_url, state, received_uri, provider="kakao"):
 
     if not isinstance(received_uri, str):
         return False
 
     try:
-        expected = return_uri(base_url, state)
+        expected = return_uri(base_url, state, provider)
     except ValueError:
         return False
 
