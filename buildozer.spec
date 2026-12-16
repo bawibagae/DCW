@@ -9,7 +9,7 @@ title = DutchPay
 package.name = dcw
 package.domain = com.jaewoo
 
-version = 1.1.1
+version = 1.2.0
 
 p4a.branch = develop
 

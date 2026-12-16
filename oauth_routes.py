@@ -18,6 +18,7 @@ PROVIDERS = {
     'kakao': ('KAKAO_REST_API_KEY', 'KAKAO_CLIENT_SECRET', 'https://kauth.kakao.com/oauth/authorize', 'https://kauth.kakao.com/oauth/token', 'https://kapi.kakao.com/v2/user/me'),
 }
 SAFE = re.compile(r'[0-9a-f]{64}')
+SESSION_TTL_DAYS = 30
 
 def digest(value):
     return hashlib.sha256(value.encode('ascii')).hexdigest()
@@ -513,6 +514,10 @@ def register_oauth(app, db):
             conn.rollback()
             return jsonify(error='계정을 사용할 수 없습니다.'), 400
         token = secrets.token_urlsafe(32)
-        conn.execute('INSERT INTO sessions (token,user_id,created_at) VALUES (?,?,?)',(token,user['id'],datetime.datetime.now(datetime.timezone.utc).isoformat()))
+        created_at = datetime.datetime.now(datetime.timezone.utc)
+        expires_at = (created_at + datetime.timedelta(days=SESSION_TTL_DAYS)).isoformat()
+        conn.execute('DELETE FROM sessions WHERE expires_at IS NULL OR expires_at <= ?',(created_at.isoformat(),))
+        conn.execute('INSERT INTO sessions (token,user_id,created_at,expires_at) VALUES (?,?,?,?)',
+                     (token,user['id'],created_at.isoformat(),expires_at))
         conn.commit()
         return jsonify(token=token,user=dict(user))

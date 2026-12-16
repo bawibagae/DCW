@@ -3,6 +3,7 @@ import json
 import os
 import re
 import time
+import datetime
 from functools import wraps
 
 from flask import g, jsonify, request
@@ -29,6 +30,8 @@ def register_push(app, db, login_required):
         # ASCII FCM registration tokens are stored case-sensitively in both engines.
         token_type = 'VARBINARY(512)' if conn.engine == 'mysql' else 'BLOB'
         conn.execute('CREATE TABLE IF NOT EXISTS push_devices (device_token '+token_type+' PRIMARY KEY, session_token VARCHAR(255) NOT NULL, updated BIGINT NOT NULL, FOREIGN KEY(session_token) REFERENCES sessions(token) ON DELETE CASCADE)')
+        uid = 'BIGINT UNSIGNED' if conn.engine == 'mysql' else 'INTEGER'
+        conn.execute('CREATE TABLE IF NOT EXISTS push_preferences (user_id '+uid+' PRIMARY KEY, enabled TINYINT NOT NULL DEFAULT 0, updated_at VARCHAR(40) NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)')
 
     def send_to_user(conn, user_id, title, body):
         cfg = credentials()
@@ -37,6 +40,7 @@ def register_push(app, db, login_required):
         install_table(conn)
         tokens = conn.execute('''SELECT d.device_token FROM push_devices d
             JOIN sessions k ON k.token=d.session_token
+            JOIN push_preferences pref ON pref.user_id=k.user_id AND pref.enabled=1
             WHERE k.user_id=? AND d.updated>? ORDER BY d.updated DESC LIMIT 3''',
             (user_id, int(time.time())-90*86400)).fetchall()
         if not tokens:
@@ -61,6 +65,24 @@ def register_push(app, db, login_required):
 
     app.extensions['dutchpay_push_sender'] = send_to_user
 
+    @app.post('/api/push/consent')
+    @login_required
+    def push_consent():
+        body = request.get_json(silent=True)
+        enabled = body.get('enabled') if isinstance(body, dict) else None
+        if not isinstance(enabled, bool):
+            return jsonify(error='알림 설정 값이 올바르지 않습니다.'), 400
+        conn = db()
+        install_table(conn)
+        uid = g.current_user['id']
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        sql = ('INSERT INTO push_preferences(user_id,enabled,updated_at) VALUES(?,?,?) ON DUPLICATE KEY UPDATE enabled=?,updated_at=?' if conn.engine == 'mysql' else 'INSERT INTO push_preferences(user_id,enabled,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET enabled=?,updated_at=?')
+        conn.execute(sql, (uid, int(enabled), stamp, int(enabled), stamp))
+        if not enabled:
+            conn.execute('DELETE FROM push_devices WHERE session_token IN (SELECT token FROM sessions WHERE user_id=?)', (uid,))
+        conn.commit()
+        return jsonify(enabled=enabled)
+
     @app.post('/api/push/devices')
     @login_required
     def push_device_register():
@@ -72,6 +94,9 @@ def register_push(app, db, login_required):
             return jsonify(error='기기 등록 값이 올바르지 않습니다.'), 400
         conn = db()
         install_table(conn)
+        preference = conn.execute('SELECT enabled FROM push_preferences WHERE user_id=?', (g.current_user['id'],)).fetchone()
+        if not preference or not preference['enabled']:
+            return jsonify(error='푸시 알림 동의 후 기기를 등록해 주세요.'), 428
         stamp = int(time.time())
         sql = ('INSERT INTO push_devices(device_token,session_token,updated) VALUES(?,?,?) '
                'ON DUPLICATE KEY UPDATE session_token=?,updated=?') if conn.engine == 'mysql' else (
@@ -98,6 +123,7 @@ def register_push(app, db, login_required):
             install_table(conn)
             tokens = conn.execute('''SELECT d.device_token FROM push_devices d
                 JOIN sessions k ON k.token=d.session_token
+                JOIN push_preferences pref ON pref.user_id=k.user_id AND pref.enabled=1
                 JOIN settlements s ON s.owner_id=k.user_id
                 JOIN settlement_participants p ON p.settlement_id=s.id
                 WHERE p.id=? AND d.updated>? ORDER BY d.updated DESC LIMIT 3''',

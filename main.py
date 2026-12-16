@@ -1461,83 +1461,108 @@ class LoginScreen(Screen):
         load_history_from_server()
         App.get_running_app().start_notification_polling()
         self.manager.current = "home"
-        register_android_push()
 
 
 class TermsConsentScreen(Screen):
     pending = None
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.checked = set()
+        self.docs = []
+        self.ready = False
+
     def on_enter(self, *_):
         self.reload_terms()
 
     def reload_terms(self, *_):
-        self.render('약관을 불러오는 중이에요. 잠시만 기다려 주세요.')
+        self.checked.clear()
+        self.render('동의 문서를 불러오는 중이에요.')
         self.call_terms('GET', None, self.got_terms, self.show_error)
 
     def call_terms(self, method, payload, ok, fail):
         pending = self.pending
         if not pending:
             return
-
         def deliver(handler, value):
             if self.pending is pending and self.manager and self.manager.current == self.name:
                 handler(value)
-
         def worker():
             try:
-                result = api_request(method, '/api/terms/current', payload,
-                                     token=pending['token'], timeout=45)
+                result = api_request(method, '/api/terms/current', payload, token=pending['token'], timeout=45)
             except Exception as exc:
                 error = str(exc)
                 status = re.search(r'HTTP (\d{3})', error)
                 code = int(status[1]) if status else 0
                 if code == 404:
-                    message = '약관 주소를 서버에서 찾지 못했어요 (HTTP 404). Render의 최신 배포와 시작 명령을 확인해 주세요.'
+                    message = '동의 문서를 서버에서 찾지 못했어요. 최신 서버 배포를 확인해 주세요.'
                 elif code in (401, 403):
-                    message = '로그인 정보를 서버에서 확인하지 못했어요. 로그아웃 후 다시 로그인해 주세요.'
+                    message = '로그인 정보를 확인하지 못했어요. 다시 로그인해 주세요.'
                 elif code == 409:
-                    message = '약관이 변경됐어요. 다시 불러와 확인해 주세요.'
+                    message = '문서가 변경됐어요. 다시 불러와 확인해 주세요.'
+                elif code == 503:
+                    message = '운영자 연락처와 데이터 저장 위치가 아직 설정되지 않아 동의를 받을 수 없어요.'
                 elif code:
-                    message = f'약관 서버 요청이 실패했어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.'
+                    message = f'동의 문서 요청이 실패했어요 (HTTP {code}).'
                 else:
-                    message = '약관 서버에 연결하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.'
+                    message = '동의 문서 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'
                 Clock.schedule_once(lambda dt: deliver(fail, message), 0)
             else:
                 Clock.schedule_once(lambda dt: deliver(ok, result), 0)
         threading.Thread(target=worker, daemon=True).start()
 
-    def render(self, message=None, doc=None, retry=False):
+    def render(self, message=None, retry=False):
         self.clear_widgets()
-        shell=ref_box(padding=(dp(19),dp(10)),spacing=dp(6))
-        contents=ui_scroll(shell)
-        contents.spacing=dp(8)
-        ref_doc(contents,'이용약관',doc['body'] if doc else message,
-                title=doc['title'] if doc else None,version=doc['version'] if doc else None)
-        if doc:
-            ref_button(shell,'동의하고 시작하기',lambda *_:self.accept(doc),REF_BLUE)
+        shell = ref_box(padding=(dp(19), dp(10)), spacing=dp(7))
+        contents = ui_scroll(shell)
+        contents.spacing = dp(8)
+        ref_label(contents, '서비스 이용 전 확인해 주세요', 19, True, min_height=34)
+        if message:
+            ref_label(contents, message, 13, color=REF_MUTED, min_height=48)
+        for doc in self.docs:
+            ref_doc(contents, doc['title'], doc['body'], title=doc['title'], version=doc['version'])
+            mark = '✓' if doc['type'] in self.checked else '□'
+            ref_button(contents, f'{mark} 필수 동의: {doc["title"]}',
+                       lambda *_args, kind=doc['type']: self.toggle(kind), REF_WHITE, REF_BLUE, height=44)
+        if self.docs:
+            can_accept = self.ready and len(self.checked) == len(self.docs)
+            label = '동의하고 시작하기' if can_accept else ('운영 정보 설정 후 동의할 수 있어요' if not self.ready else '필수 문서에 각각 동의해 주세요')
+            ref_button(shell, label, self.accept, REF_BLUE if can_accept else REF_MUTED, disabled=not can_accept)
         if retry:
-            ref_button(shell,'약관 다시 불러오기',self.reload_terms,REF_BLUE)
-        ref_button(shell,'동의하지 않고 로그아웃',self.decline,REF_WHITE,REF_MUTED,height=39)
+            ref_button(shell, '문서 다시 불러오기', self.reload_terms, REF_BLUE)
+        ref_button(shell, '동의하지 않고 로그아웃', self.decline, REF_WHITE, REF_MUTED, height=39)
         self.add_widget(shell)
 
-    def got_terms(self, doc):
-        if not isinstance(doc, dict) or not all(isinstance(doc.get(k), str) and doc[k] for k in ('title', 'body', 'version', 'digest')):
-            self.show_error('서버에서 유효한 약관을 받지 못했어요.')
-        elif doc.get('accepted_at'):
+    def toggle(self, kind):
+        if kind in self.checked:
+            self.checked.remove(kind)
+        else:
+            self.checked.add(kind)
+        self.render()
+
+    def got_terms(self, data):
+        if not isinstance(data, dict) or not isinstance(data.get('documents'), list):
+            self.show_error('서버에서 유효한 동의 문서를 받지 못했어요.')
+            return
+        self.docs = data['documents']
+        self.ready = data.get('ready') is True
+        if data.get('accepted') is True:
             self.proceed()
         else:
-            self.render(doc=doc)
+            self.render('각 필수 문서를 읽고 별도로 선택해 주세요.')
 
-    def accept(self, doc):
-        self.render('동의 이력을 서버에 저장하고 있어요.')
+    def accept(self, *_):
+        if not self.ready or len(self.checked) != len(self.docs):
+            return
+        selections = [{'type': doc['type'], 'version': doc['version'], 'digest': doc['digest'], 'accepted': True}
+                      for doc in self.docs if doc['type'] in self.checked]
+        self.render('선택한 문서의 동의 기록을 저장하고 있어요.')
         def saved(result):
-            if (not isinstance(result, dict) or not result.get('accepted_at') or
-                    result.get('version') != doc['version'] or result.get('digest') != doc['digest']):
-                self.show_error('동의가 저장됐는지 확인하지 못했어요.')
-                return
-            self.proceed()
-        self.call_terms('POST', {'accepted': True, 'version': doc['version'],
-                                 'digest': doc['digest']}, saved, self.show_error)
+            if isinstance(result, dict) and result.get('accepted') is True:
+                self.proceed()
+            else:
+                self.show_error('동의 기록을 저장했는지 확인하지 못했어요.')
+        self.call_terms('POST', {'consents': selections}, saved, self.show_error)
 
     def show_error(self, message):
         self.render(message, retry=True)
@@ -1557,11 +1582,17 @@ class TermsConsentScreen(Screen):
             threading.Thread(target=logout, daemon=True).start()
         self.manager.current = 'login'
 
-
 class SignupScreen(Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        self.signup_docs = []
+        self.signup_checked = set()
+        self.consent_controls = {}
+        self.policy_ready = False
         self.build_ui()
+
+    def on_enter(self, *_):
+        self.load_signup_docs()
 
     def build_ui(self):
         shell = ref_box(COLOR_BG, padding=(dp(18), dp(8)))
@@ -1574,51 +1605,114 @@ class SignupScreen(Screen):
         head.add_widget(Widget())
         main.add_widget(head)
         ref_label(main, "계정 만들기", 24, True, min_height=38)
-        ref_label(main, "이름과 로그인 정보를 입력해 주세요.", 13,
-                  color=REF_MUTED, min_height=24)
+        ref_label(main, "이름과 로그인 정보를 입력해 주세요.", 13, color=REF_MUTED, min_height=24)
         ref_gap(main, 6)
         self.name_input = ref_field(main, "이름", "이름")
         self.email_input = ref_field(main, "이메일", "이메일 주소", input_type="mail")
-        self.pw_input = ref_field(main, "비밀번호", "6자 이상", password=True)
+        self.pw_input = ref_field(main, "비밀번호", "8자 이상", password=True)
         self.confirm_input = ref_field(main, "비밀번호 확인", "비밀번호 다시 입력", password=True)
+        self.consent_box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(7))
+        self.consent_box.bind(minimum_height=self.consent_box.setter("height"))
+        main.add_widget(self.consent_box)
+        self.consent_status = ref_label(main, "필수 동의 문서를 불러오는 중이에요.", 13, color=REF_MUTED, min_height=35)
         ref_gap(main, 4)
-        ref_button(main, "가입 신청", self.do_signup, REF_BLUE, REF_WHITE, height=48)
+        self.signup_button = ref_button(main, "가입 신청", self.do_signup, REF_MUTED, REF_WHITE, height=48, disabled=True)
         self.add_widget(shell)
 
+    def load_signup_docs(self, *_):
+        self.signup_checked.clear()
+        self.policy_ready = False
+        self.consent_box.clear_widgets()
+        self.consent_controls.clear()
+        self.consent_status.text = "필수 동의 문서를 불러오는 중이에요."
+        def worker():
+            try:
+                data = api_request("GET", "/api/terms/documents", auth=False, timeout=30)
+            except Exception as exc:
+                message = str(exc)
+                Clock.schedule_once(lambda dt: self.show_policy_error("동의 문서를 불러오지 못했어요. 인터넷 연결을 확인해 주세요."), 0)
+                return
+            Clock.schedule_once(lambda dt: self.show_signup_docs(data), 0)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_signup_docs(self, data):
+        if not self.manager or self.manager.current != self.name:
+            return
+        docs = data.get("documents") if isinstance(data, dict) else None
+        if not isinstance(docs, list):
+            self.show_policy_error("서버에서 동의 문서를 확인하지 못했어요.")
+            return
+        self.signup_docs = docs
+        self.policy_ready = data.get("ready") is True
+        for doc in docs:
+            ref_doc(self.consent_box, doc["title"], doc["body"], title=doc["title"], version=doc["version"])
+            self.consent_controls[doc["type"]] = ref_button(self.consent_box, "□ 필수 동의: " + doc["title"],
+                       lambda *_args, kind=doc["type"]: self.toggle_signup_consent(kind),
+                       REF_WHITE, REF_BLUE, height=44)
+        self.consent_status.text = ("각 문서를 읽고 별도로 동의해 주세요." if self.policy_ready else
+                                    "운영자 연락처와 데이터 저장 위치가 설정되어야 가입할 수 있어요.")
+        self.update_signup_button()
+
+    def show_policy_error(self, message):
+        if not self.manager or self.manager.current != self.name:
+            return
+        self.policy_ready = False
+        self.consent_status.text = message
+        self.update_signup_button()
+
+    def toggle_signup_consent(self, kind):
+        if kind in self.signup_checked:
+            self.signup_checked.remove(kind)
+        else:
+            self.signup_checked.add(kind)
+        control = self.consent_controls.get(kind)
+        if control:
+            title = next((doc["title"] for doc in self.signup_docs if doc["type"] == kind), "")
+            control.text = ("✓ " if kind in self.signup_checked else "□ ") + "필수 동의: " + title
+        self.update_signup_button()
+
+    def update_signup_button(self):
+        enabled = self.policy_ready and len(self.signup_checked) == len(self.signup_docs)
+        self.signup_button.disabled = not enabled
+        self.signup_button.background_color = REF_BLUE if enabled else REF_MUTED
+        self.consent_status.text = ("이용약관과 개인정보 처리 안내에 각각 동의해야 가입할 수 있어요."
+                                    if self.policy_ready and not enabled else self.consent_status.text)
+
     def do_signup(self, btn_instance, *args):
-        name = self.name_input.text.strip()
-        email = self.email_input.text.strip()
+        name, email = self.name_input.text.strip(), self.email_input.text.strip()
         pw = self.pw_input.text.strip()
         if not name or not email or not pw:
             show_message("안내", "모든 항목을 입력해 주세요.")
             return
-
-        if len(pw)<6:
-            show_message("안내","비밀번호는 6자 이상 입력해 주세요.")
+        if len(pw) < 8:
+            show_message("안내", "비밀번호는 8자 이상 입력해 주세요.")
             return
         if pw != self.confirm_input.text.strip():
             show_message("안내", "비밀번호 확인이 일치하지 않아요.")
             return
+        consents = [{"type": doc["type"], "version": doc["version"], "digest": doc["digest"], "accepted": True}
+                    for doc in self.signup_docs if doc["type"] in self.signup_checked]
         auth_submit(self, btn_instance, "/api/auth/register",
-                {"name":name,"email":email,"password":pw},lambda data:self.signup_success())
+                    {"name": name, "email": email, "password": pw, "consents": consents},
+                    lambda data: self.signup_success())
 
     def signup_success(self):
-        for field in (self.name_input,self.email_input,self.pw_input,self.confirm_input):
-            field.text=''
-        card=ref_box(REF_WHITE,15,padding=dp(18),spacing=dp(9))
-        popup=Popup(title='',separator_height=0,content=card,size_hint=(.86,None),height=dp(210),
-                    background='',background_color=(0,0,0,0),auto_dismiss=False)
+        self.signup_checked.clear()
+        for field in (self.name_input, self.email_input, self.pw_input, self.confirm_input):
+            field.text = ''
+        card = ref_box(REF_WHITE, 15, padding=dp(18), spacing=dp(9))
+        popup = Popup(title='', separator_height=0, content=card, size_hint=(.86, None), height=dp(210),
+                      background='', background_color=(0, 0, 0, 0), auto_dismiss=False)
         card.add_widget(Widget())
-        ref_label(card,'✓',27,True,align='center',color=REF_BLUE)
-        ref_label(card,'회원가입이 완료되었어요',18,True,align='center',min_height=34)
-        ref_label(card,'로그인해서 정산을 시작해 보세요.',13,align='center',color=REF_MUTED)
+        ref_label(card, '✓', 27, True, align='center', color=REF_BLUE)
+        ref_label(card, '회원가입이 완료되었어요', 18, True, align='center', min_height=34)
+        ref_label(card, '로그인해서 정산을 시작해 보세요.', 13, align='center', color=REF_MUTED)
         def finish(*_):
             popup.dismiss()
-            self.manager.current='login'
-        ref_button(card,'확인',finish)
+            self.manager.current = 'login'
+        ref_button(card, '확인', finish)
         popup.open()
 
-# ============================================================
 # FRIENDS
 # ============================================================
 class FriendsScreen(Screen):
@@ -1872,11 +1966,16 @@ class MyPageScreen(Screen):
 # ============================================================
 # NOTIFICATIONS
 # ============================================================
-def register_android_push(interactive=False):
+def register_android_push(interactive=False, consented=False):
     session = SESSION_STATE.get('token')
     if platform != 'android' or not session:
         if interactive:
             show_message('푸시 알림', 'Android 앱에서 로그인한 뒤 알림을 켜 주세요.')
+        return
+    if interactive and not consented:
+        async_api('POST', '/api/push/consent', {'enabled': True},
+                  lambda _data: register_android_push(True, True),
+                  lambda message: show_message('푸시 알림', message))
         return
     def problem(message):
         if interactive and SESSION_STATE.get('token') == session:
@@ -1889,7 +1988,7 @@ def register_android_push(interactive=False):
             if interactive:
                 def permission_result(_permissions, grants):
                     if grants and all(grants):
-                        Clock.schedule_once(lambda dt: register_android_push(True), .3)
+                        Clock.schedule_once(lambda dt: register_android_push(True, True), .3)
                     else:
                         Clock.schedule_once(lambda dt: problem('설정에서 이 앱의 알림 권한을 허용해 주세요.'), 0)
                 request_permissions([access], permission_result)
@@ -1924,7 +2023,23 @@ def register_android_push(interactive=False):
 
 
 def enable_android_notifications(*_):
-    register_android_push(True)
+    card = ref_box(REF_WHITE, 12, padding=dp(18), spacing=dp(10))
+    popup = Popup(title='', separator_height=0, content=card, size_hint=(.9, None), height=dp(310),
+                  background='', background_color=(0, 0, 0, 0), auto_dismiss=False)
+    ref_label(card, '푸시 알림 선택 동의', 19, True, min_height=36)
+    ref_label(card, '친구 요청과 정산 내역, 입금 확인을 알리기 위해 기기 알림 토큰을 저장하고 Firebase Cloud Messaging으로 알림을 전송합니다. 동의하지 않아도 다른 기능은 사용할 수 있고, 아래에서 언제든 끌 수 있습니다.', 14, color=REF_MUTED, min_height=135)
+    def agree(*_args):
+        popup.dismiss()
+        register_android_push(True)
+    ref_button(card, '동의하고 알림 켜기', agree, REF_BLUE)
+    ref_button(card, '취소', lambda *_args: popup.dismiss(), REF_WHITE, REF_MUTED, height=42)
+    popup.open()
+
+
+def disable_android_notifications(*_):
+    async_api('POST', '/api/push/consent', {'enabled': False},
+              lambda _data: show_toast('푸시 알림을 껐어요.'),
+              lambda message: show_message('푸시 알림', message))
 
 
 class NotificationsScreen(Screen):
@@ -1935,6 +2050,9 @@ class NotificationsScreen(Screen):
         toggle = make_button("푸시 알림 켜기", size_hint_y=None, height=dp(46), halign="left")
         toggle.bind(on_release=enable_android_notifications)
         main.add_widget(toggle)
+        disable = make_button("푸시 알림 끄기", size_hint_y=None, height=dp(42), halign="left")
+        disable.bind(on_release=disable_android_notifications)
+        main.add_widget(disable)
         self.box = ui_scroll(main)
         self.add_widget(main)
         self.render()

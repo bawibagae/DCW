@@ -10,7 +10,7 @@ import json
 import io
 from functools import wraps, lru_cache
 
-from flask import Flask, request, jsonify, g, send_from_directory
+from flask import Flask, Response, request, jsonify, g
 from werkzeug.exceptions import HTTPException
 try:
     from dotenv import load_dotenv
@@ -30,6 +30,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.getenv("DB_PATH", os.path.join(APP_DIR, "dutchpay.db"))
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_ENGINE = os.getenv("DB_ENGINE", "mysql" if DATABASE_URL.startswith("mysql") else "sqlite").lower()
+SESSION_TTL_DAYS = 30
 API_BASE_URL = os.getenv("API_BASE_URL", "https://dcw-6vyo.onrender.com").rstrip("/")
 WEB_URL = os.getenv("WEB_URL", "https://bawibagae.github.io/DCW-web/").rstrip("/") + "/"
 WEBHOOK_SECRET = os.getenv("DUTCHPAY_WEBHOOK_SECRET", "")
@@ -108,14 +109,45 @@ def json_error(exc):
 @app.after_request
 def add_cors_headers(response):
     response.headers["X-Request-ID"] = getattr(g, "trace_id", "unknown")
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-DutchPay-Secret"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cache-Control"] = "no-store"
+    if request.is_secure or request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip() == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    allowed_origins = set()
+    for configured_url in (WEB_URL, API_BASE_URL):
+        parts = urllib.parse.urlsplit(configured_url)
+        if parts.scheme in ("http", "https") and parts.netloc:
+            allowed_origins.add(f"{parts.scheme}://{parts.netloc}")
+    origin = request.headers.get("Origin")
+    if origin in allowed_origins:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-DutchPay-Secret"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS, DELETE"
+    if request.path == "/settlement":
+        nonce = getattr(g, "csp_nonce", "")
+        api_origin = urllib.parse.urlsplit(API_BASE_URL)
+        connect = f"{api_origin.scheme}://{api_origin.netloc}" if api_origin.netloc else "'self'"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; "
+            f"script-src 'nonce-{nonce}'; style-src 'self' 'nonce-{nonce}'; "
+            f"connect-src 'self' {connect}; img-src 'self' data:; "
+            "base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
     return response
 
 @app.route("/settlement", methods=["GET"])
 def settlement_page():
-    return send_from_directory(os.path.join(APP_DIR, "web"), "index.html")
+    nonce = secrets.token_urlsafe(18)
+    g.csp_nonce = nonce
+    with open(os.path.join(APP_DIR, "web", "index.html"), encoding="utf-8") as page:
+        html = page.read()
+    html = html.replace("<style>", f'<style nonce="{nonce}">', 1)
+    html = html.replace("<script>\n'use strict';", f'<script nonce="{nonce}">\n\'use strict\';', 1)
+    return Response(html, mimetype="text/html; charset=utf-8")
 
 
 def db():
@@ -146,6 +178,11 @@ def init_db():
         try:
             for statement in statements:
                 conn.execute(statement)
+            try:
+                conn.execute("ALTER TABLE sessions ADD COLUMN expires_at VARCHAR(40) NULL")
+            except Exception as exc:
+                if "duplicate column" not in str(exc).lower() and "1060" not in str(exc):
+                    raise
             conn.commit()
         finally:
             conn.close()
@@ -164,6 +201,7 @@ def init_db():
         token TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL,
         created_at TEXT NOT NULL,
+        expires_at TEXT,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
@@ -256,6 +294,9 @@ def init_db():
         if name not in columns:conn.execute(f"ALTER TABLE settlement_participants ADD COLUMN {name} {kind}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_participants_settlement ON settlement_participants(settlement_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_receipts_settlement ON receipts(settlement_id)")
+    session_columns={r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+    if "expires_at" not in session_columns:
+        conn.execute("ALTER TABLE sessions ADD COLUMN expires_at TEXT")
     conn.commit()
     conn.close()
 
@@ -292,8 +333,8 @@ def current_user():
     row = db().execute("""
         SELECT u.* FROM users u
         JOIN sessions s ON s.user_id = u.id
-        WHERE s.token = ?
-    """, (token,)).fetchone()
+        WHERE s.token = ? AND s.expires_at > ?
+    """, (token, now())).fetchone()
     return row
 
 
@@ -304,6 +345,11 @@ def login_required(fn):
         if not user:
             return jsonify({"error": "로그인이 필요합니다."}), 401
         g.current_user = user
+        consent_check = app.extensions.get("dutchpay_consent_check")
+        if (consent_check and request.path not in ("/api/terms/current", "/api/auth/logout")
+                and not consent_check(db(), user["id"])):
+            return jsonify({"error": "계속하려면 최신 이용약관과 개인정보 처리에 동의해 주세요.",
+                            "code": "consent_required"}), 428
         return fn(*args, **kwargs)
     return wrapped
 
@@ -389,8 +435,18 @@ def register():
 
     if not name or not email or not password:
         return jsonify({"error": "이름, 이메일, 비밀번호를 입력해 주세요."}), 400
-    if len(password) < 6:
-        return jsonify({"error": "비밀번호는 6자 이상이어야 합니다."}), 400
+    from terms_routes import _configured_documents, valid_consent_payload, save_consents
+    policy_ready, consent_docs = _configured_documents()
+    if not policy_ready:
+        return jsonify({"error": "운영자 연락처와 개인정보 저장 위치를 설정한 뒤 가입할 수 있습니다.", "code": "policy_not_ready"}), 503
+    if not valid_consent_payload(data.get("consents"), consent_docs):
+        return jsonify({"error": "이용약관과 개인정보 처리 안내를 각각 확인하고 동의해 주세요.", "code": "consent_required"}), 428
+    if len(name) > 100 or any(ord(char) < 32 for char in name):
+        return jsonify({"error": "이름은 100자 이내로 입력해 주세요."}), 400
+    if len(email) > 254 or not re.fullmatch(r"[^\s@]{1,100}@[^\s@]{1,150}", email):
+        return jsonify({"error": "올바른 이메일 주소를 입력해 주세요."}), 400
+    if len(password) < 8 or len(password) > 128:
+        return jsonify({"error": "비밀번호는 8자 이상 128자 이내로 입력해 주세요."}), 400
 
     try:
         conn = db()
@@ -398,8 +454,9 @@ def register():
             "INSERT INTO users(name,email,password_hash,created_at) VALUES(?,?,?,?)",
             (name, email, hash_password(password), now()),
         )
-        conn.commit()
         user_id = cur.lastrowid
+        save_consents(conn, user_id, consent_docs)
+        conn.commit()
     except Exception as exc:
         # SQLite and PyMySQL expose different IntegrityError classes.
         if "integrity" in exc.__class__.__name__.lower() or "duplicate" in str(exc).lower():
@@ -414,15 +471,21 @@ def login():
     data = request.get_json(silent=True) or {}
     email = str(data.get("email", "")).strip().lower()
     password = str(data.get("password", ""))
+    if len(email) > 254 or len(password) > 128:
+        return jsonify({"error": "이메일 또는 비밀번호가 일치하지 않습니다."}), 401
 
     user = db().execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
     if not user or not verify_password(password, user["password_hash"]):
         return jsonify({"error": "이메일 또는 비밀번호가 일치하지 않습니다."}), 401
 
+    conn = db()
     token = secrets.token_urlsafe(32)
-    db().execute("INSERT INTO sessions(token,user_id,created_at) VALUES(?,?,?)",
-                 (token, user["id"], now()))
-    db().commit()
+    created_at = datetime.datetime.now(datetime.timezone.utc)
+    expires_at = (created_at + datetime.timedelta(days=SESSION_TTL_DAYS)).isoformat()
+    conn.execute("DELETE FROM sessions WHERE expires_at IS NULL OR expires_at <= ?", (created_at.isoformat(),))
+    conn.execute("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
+                 (token, user["id"], created_at.isoformat(), expires_at))
+    conn.commit()
     return jsonify({
         "token": token,
         "user": {"id": user["id"], "name": user["name"], "email": user["email"]},
@@ -463,6 +526,8 @@ def _friend_request_create(data):
     requester_id = g.current_user["id"]
     code = str(data.get("invite_code", "")).strip()
     value = str(data.get("email_or_name", "")).strip()
+    if len(code) > 128 or len(value) > 254 or any(ord(char) < 32 for char in value):
+        return jsonify(error="친구 정보가 올바르지 않습니다."), 400
     if code:
         target = conn.execute("""
             SELECT u.id,u.name,u.email FROM friend_invites i
@@ -597,8 +662,13 @@ def create_settlement():
     participants = data.get("participants") or []
     receipts = data.get("receipts") or []
 
+    if not isinstance(participants, list) or not isinstance(receipts, list):
+        return jsonify({"error": "참여자와 영수증은 배열이어야 합니다."}), 400
+
     if not bank or not account:
         return jsonify({"error": "입금 계좌 정보가 필요합니다."}), 400
+    if len(bank) > 100 or len(account) > 120 or any(ord(char) < 32 for char in bank + account):
+        return jsonify({"error": "은행명 또는 계좌번호의 길이가 올바르지 않습니다."}), 400
     if not participants:
         return jsonify({"error": "참여자가 필요합니다."}), 400
     if not receipts:
@@ -606,6 +676,8 @@ def create_settlement():
 
     if len(request_id) > 128:
         return jsonify(error="요청 ID가 너무 깁니다."), 400
+    if len(participants) > 100 or len(receipts) > 20:
+        return jsonify(error="참여자 또는 영수증이 너무 많습니다."), 400
     owner_id = g.current_user["id"]
     conn = db()
     # Serialize duplicate requests before checking the idempotency key.
@@ -617,10 +689,10 @@ def create_settlement():
             if payload:
                 return jsonify(payload)
 
-    if not isinstance(participants, list) or not isinstance(receipts, list):
-        return jsonify({"error": "참여자와 영수증은 배열이어야 합니다."}), 400
     try:
         if any(not isinstance(p, dict) or not str(p.get("name", "")).strip()
+               or len(str(p.get("name", ""))) > 100
+               or any(ord(char) < 32 for char in str(p.get("name", "")))
                or isinstance(p.get("amount"), bool) or not isinstance(p.get("amount"), int)
                or p["amount"] <= 0 for p in participants):
             raise ValueError("참여자 이름과 양의 정수 금액이 필요합니다.")
@@ -633,7 +705,7 @@ def create_settlement():
             if uid is not None and (isinstance(uid, bool) or not isinstance(uid, int)
                     or not db().execute("SELECT id FROM users WHERE id=?", (uid,)).fetchone()):
                 raise ValueError("유효하지 않은 참여자 사용자 ID입니다.")
-        if any(not isinstance(r.get("items", []), list) for r in receipts):
+        if any(not isinstance(r.get("items", []), list) or len(r.get("items", [])) > 200 for r in receipts):
             raise ValueError("영수증 항목은 배열이어야 합니다.")
         total_amount = sum(r["total_amount"] for r in receipts)
         if total_amount > 9_000_000_000_000_000:
@@ -1103,13 +1175,6 @@ def notifications_read_all():
     db().execute("UPDATE notifications SET `read`=1 WHERE user_id=?", (g.current_user["id"],))
     db().commit()
     return jsonify({"ok": True})
-
-
-try:
-    from push_routes import register_push
-    register_push(app, db, login_required)
-except Exception as exc:
-    app.logger.warning("Push notifications unavailable (%s)", type(exc).__name__)
 
 
 if __name__ == "__main__":
