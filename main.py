@@ -1471,6 +1471,8 @@ class TermsConsentScreen(Screen):
         self.checked = set()
         self.docs = []
         self.ready = False
+        self.consent_controls = {}
+        self.accept_button = None
 
     def on_enter(self, *_):
         self.reload_terms()
@@ -1513,6 +1515,8 @@ class TermsConsentScreen(Screen):
 
     def render(self, message=None, retry=False):
         self.clear_widgets()
+        self.consent_controls = {}
+        self.accept_button = None
         shell = ref_box(padding=(dp(19), dp(10)), spacing=dp(7))
         contents = ui_scroll(shell)
         contents.spacing = dp(8)
@@ -1522,23 +1526,46 @@ class TermsConsentScreen(Screen):
         for doc in self.docs:
             ref_doc(contents, doc['title'], doc['body'], title=doc['title'], version=doc['version'])
             mark = '✓' if doc['type'] in self.checked else '□'
-            ref_button(contents, f'{mark} 필수 동의: {doc["title"]}',
-                       lambda *_args, kind=doc['type']: self.toggle(kind), REF_WHITE, REF_BLUE, height=44)
+            self.consent_controls[doc['type']] = ref_button(
+                contents, f'{mark} 필수 동의: {doc["title"]}',
+                lambda *_args, kind=doc['type']: self.toggle(kind),
+                REF_WHITE, REF_BLUE, height=44)
         if self.docs:
-            can_accept = self.ready and len(self.checked) == len(self.docs)
+            can_accept = self.ready and all(doc['type'] in self.checked for doc in self.docs)
             label = '동의하고 시작하기' if can_accept else ('운영 정보 설정 후 동의할 수 있어요' if not self.ready else '필수 문서에 각각 동의해 주세요')
-            ref_button(shell, label, self.accept, REF_BLUE if can_accept else REF_MUTED, disabled=not can_accept)
+            self.accept_button = ref_button(
+                shell, label, self.accept, REF_BLUE if can_accept else REF_MUTED,
+                disabled=not can_accept)
         if retry:
             ref_button(shell, '문서 다시 불러오기', self.reload_terms, REF_BLUE)
         ref_button(shell, '동의하지 않고 로그아웃', self.decline, REF_WHITE, REF_MUTED, height=39)
         self.add_widget(shell)
 
     def toggle(self, kind):
+        if kind not in self.consent_controls:
+            return
         if kind in self.checked:
             self.checked.remove(kind)
         else:
             self.checked.add(kind)
-        self.render()
+        self.update_consent_controls()
+
+    def update_consent_controls(self):
+        for doc in self.docs:
+            kind = doc['type']
+            control = self.consent_controls.get(kind)
+            if control:
+                mark = '✓' if kind in self.checked else '□'
+                control.text = f'{mark} 필수 동의: {doc["title"]}'
+        can_accept = self.ready and bool(self.docs) and all(
+            doc['type'] in self.checked for doc in self.docs)
+        if self.accept_button:
+            self.accept_button.disabled = not can_accept
+            self.accept_button.background_color = REF_BLUE if can_accept else REF_MUTED
+            self.accept_button.text = (
+                '동의하고 시작하기' if can_accept else
+                ('운영 정보 설정 후 동의할 수 있어요' if not self.ready else
+                 '필수 문서에 각각 동의해 주세요'))
 
     def got_terms(self, data):
         if not isinstance(data, dict) or not isinstance(data.get('documents'), list):
