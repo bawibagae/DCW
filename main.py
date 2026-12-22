@@ -2407,6 +2407,19 @@ class CameraScreen(Screen):
         else:
             self.render_receipts()
 
+    def load_sample(self, *_):
+        items = [
+            {'item': '아메리카노', 'qty': 2, 'price': 8000},
+            {'item': '카페라떼', 'qty': 1, 'price': 5000},
+            {'item': '치즈케이크', 'qty': 1, 'price': 6500},
+        ]
+
+        self.review_receipt({
+            'items': items,
+            'total': sum(x['price'] for x in items)
+        })
+
+
     def build_ui(self):
         self.clear_widgets()
         page = add_page_layout()
