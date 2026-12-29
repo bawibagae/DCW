@@ -66,13 +66,13 @@ class KakaoLoadingSpinner(Widget):
 
         with self.canvas:
 
-            Color(0.88, 0.91, 0.96, 1)
+            Color(0.9, 0.9, 0.92, 1)
 
             self.background_circle = Line(
                 width=dp(2.2)
             )
 
-            Color(0.08, 0.35, 0.86, 1)
+            Color(1, 0.36, 0.1, 1)
 
             self.loading_arc = Line(
                 width=dp(2.5)
@@ -304,7 +304,7 @@ class KakaoLoginFlow:
 
         self.card = ui.ref_box(
             ui.REF_WHITE,
-            22,
+            8,
             padding=dp(22),
             spacing=dp(10),
         )
@@ -319,7 +319,7 @@ class KakaoLoginFlow:
 
             background_color=(0, 0, 0, 0),
 
-            overlay_color=(0.035, 0.07, 0.15, 0.54),
+            overlay_color=(0.05, 0.05, 0.06, 0.55),
 
         )
 
@@ -655,7 +655,7 @@ class KakaoLoginFlow:
 
             if primary
 
-            else (0.04, 0.23, 0.65, 1)
+            else (0.094, 0.094, 0.106, 1)
 
         )
 

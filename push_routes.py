@@ -24,8 +24,6 @@ def credentials():
 
 
 def register_push(app, db, login_required):
-    bearer = lambda: request.headers['Authorization'][7:].strip()
-
     def install_table(conn):
         # ASCII FCM registration tokens are stored case-sensitively in both engines.
         token_type = 'VARBINARY(512)' if conn.engine == 'mysql' else 'BLOB'
@@ -102,7 +100,7 @@ def register_push(app, db, login_required):
                'ON DUPLICATE KEY UPDATE session_token=?,updated=?') if conn.engine == 'mysql' else (
                'INSERT INTO push_devices(device_token,session_token,updated) VALUES(?,?,?) '
                'ON CONFLICT(device_token) DO UPDATE SET session_token=?,updated=?')
-        session = bearer()
+        session = g.current_user['session_key']
         conn.execute(sql, (token.encode('ascii'), session, stamp, session, stamp))
         conn.commit()
         return jsonify(ok=True)

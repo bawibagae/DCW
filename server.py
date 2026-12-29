@@ -7,11 +7,14 @@ import hmac
 import datetime
 import urllib.parse
 import json
+import math
 import io
+import threading
 from functools import wraps, lru_cache
 
 from flask import Flask, Response, request, jsonify, g
 from werkzeug.exceptions import HTTPException
+import server_security as security
 try:
     from dotenv import load_dotenv
     load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
@@ -41,12 +44,38 @@ app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
 
 
 def push_user_notification(user_id, title, message):
+    """푸시는 응답을 기다리게 하지 않도록 별도 스레드에서 보낸다."""
     sender = app.extensions.get("dutchpay_push_sender")
-    if sender:
-        try:
-            sender(db(), user_id, title, message)
-        except Exception as exc:
-            app.logger.warning("Push delivery failed (%s)", type(exc).__name__)
+    if not sender:
+        return
+
+    def deliver():
+        with app.app_context():
+            try:
+                sender(db(), user_id, title, message)
+            except Exception as exc:
+                app.logger.warning("Push delivery failed (%s)", type(exc).__name__)
+
+    threading.Thread(target=deliver, daemon=True).start()
+
+
+def body_dict():
+    """JSON 객체가 아닌 요청(배열, 문자열 등)도 서버 오류 없이 처리한다."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def too_many(message="요청이 너무 많아요. 잠시 후 다시 시도해 주세요.", retry=600):
+    response = jsonify(error=message, code="rate_limited")
+    response.headers["Retry-After"] = str(retry)
+    return response, 429
+
+
+def mask_email(email):
+    name, _, domain = str(email or "").partition("@")
+    if not domain or domain == "social.invalid":
+        return ""
+    return name[:2] + "***@" + domain
 
 
 class DatabaseConnection:
@@ -98,7 +127,8 @@ def identify_request():
 def json_error(exc):
     trace_id=getattr(g,"trace_id","unknown")
     if isinstance(exc,HTTPException):
-        return jsonify(error=exc.description,request_id=trace_id),exc.code
+        messages={400:"잘못된 요청입니다.",404:"요청한 주소를 찾을 수 없습니다.",405:"지원하지 않는 요청 방식입니다.",413:"파일이 너무 큽니다. 10MB 이하로 올려 주세요."}
+        return jsonify(error=messages.get(exc.code,exc.description),request_id=trace_id),exc.code
     app.logger.exception("Request failed: %s",trace_id)
     conn=g.get("db")
     if conn:
@@ -125,7 +155,7 @@ def add_cors_headers(response):
     if origin in allowed_origins:
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Vary"] = "Origin"
-        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-DutchPay-Secret"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS, DELETE"
     if request.path == "/settlement":
         nonce = getattr(g, "csp_nonce", "")
@@ -183,6 +213,7 @@ def init_db():
             except Exception as exc:
                 if "duplicate column" not in str(exc).lower() and "1060" not in str(exc):
                     raise
+            security.ensure_rate_table(conn)
             conn.commit()
         finally:
             conn.close()
@@ -297,6 +328,10 @@ def init_db():
     session_columns={r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
     if "expires_at" not in session_columns:
         conn.execute("ALTER TABLE sessions ADD COLUMN expires_at TEXT")
+    security.ensure_rate_table(DatabaseConnection(conn, "sqlite"))
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_settlements_owner ON settlements(owner_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_participants_user ON settlement_participants(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id)")
     conn.commit()
     conn.close()
 
@@ -314,6 +349,10 @@ def hash_password(password, salt=None):
     return salt.hex() + ":" + digest.hex()
 
 
+# 없는 이메일도 같은 시간이 걸리게 해 가입 여부를 추측하지 못하게 한다.
+DUMMY_HASH = hash_password(secrets.token_hex(16))
+
+
 def verify_password(password, stored):
     try:
         salt_hex, digest_hex = stored.split(":", 1)
@@ -329,12 +368,11 @@ def current_user():
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         return None
-    token = auth[7:].strip()
     row = db().execute("""
-        SELECT u.* FROM users u
+        SELECT u.*, s.token AS session_key FROM users u
         JOIN sessions s ON s.user_id = u.id
-        WHERE s.token = ? AND s.expires_at > ?
-    """, (token, now())).fetchone()
+        WHERE s.token IN (?, ?) AND s.expires_at > ?
+    """, (*security.session_keys(auth[7:].strip()), now())).fetchone()
     return row
 
 
@@ -346,7 +384,7 @@ def login_required(fn):
             return jsonify({"error": "로그인이 필요합니다."}), 401
         g.current_user = user
         consent_check = app.extensions.get("dutchpay_consent_check")
-        if (consent_check and request.path not in ("/api/terms/current", "/api/auth/logout")
+        if (consent_check and (request.path, request.method) not in (("/api/terms/current", "GET"), ("/api/terms/current", "POST"), ("/api/auth/logout", "POST"), ("/api/me", "DELETE"))
                 and not consent_check(db(), user["id"])):
             return jsonify({"error": "계속하려면 최신 이용약관과 개인정보 처리에 동의해 주세요.",
                             "code": "consent_required"}), 428
@@ -388,7 +426,6 @@ def settlement_json(settlement_id, owner_id=None):
         ORDER BY receipt_index
     """, (settlement_id,)).fetchall()
 
-    import json
     return {
         "id": settlement_id,
         "owner_id": head["owner_id"],
@@ -423,12 +460,14 @@ def settlement_json(settlement_id, owner_id=None):
 @app.route("/api/health", methods=["GET"])
 def health():
     db().execute("SELECT 1").fetchone()
-    return jsonify({"ok": True, "revision": "navigation-camera-settlement-v3"})
+    return jsonify({"ok": True, "revision": "dcw-2.0"})
 
 
 @app.route("/api/auth/register", methods=["POST"])
 def register():
-    data = request.get_json(silent=True) or {}
+    if security.hit(db(), "register-ip", security.client_ip(), 15, 3600):
+        return too_many("가입 요청이 너무 많아요. 한 시간 뒤 다시 시도해 주세요.", 3600)
+    data = body_dict()
     name = str(data.get("name", "")).strip()
     email = str(data.get("email", "")).strip().lower()
     password = str(data.get("password", ""))
@@ -468,15 +507,24 @@ def register():
 
 @app.route("/api/auth/login", methods=["POST"])
 def login():
-    data = request.get_json(silent=True) or {}
+    data = body_dict()
     email = str(data.get("email", "")).strip().lower()
     password = str(data.get("password", ""))
     if len(email) > 254 or len(password) > 128:
         return jsonify({"error": "이메일 또는 비밀번호가 일치하지 않습니다."}), 401
 
+    ip = security.client_ip()
+    limits = (("login-pair", email + "|" + ip, 8), ("login-email", email, 30), ("login-ip", ip, 60))
+    if any(security.limited(db(), kind, key, limit, 600) for kind, key, limit in limits):
+        return too_many("로그인을 여러 번 실패했어요. 10분 뒤 다시 시도해 주세요.")
+
     user = db().execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-    if not user or not verify_password(password, user["password_hash"]):
+    matched = verify_password(password, user["password_hash"] if user and ":" in user["password_hash"] else DUMMY_HASH)
+    if not user or not matched:
+        for kind, key, _limit in limits:
+            security.record(db(), kind, key)
         return jsonify({"error": "이메일 또는 비밀번호가 일치하지 않습니다."}), 401
+    security.forget(db(), "login-pair", email + "|" + ip)
 
     conn = db()
     token = secrets.token_urlsafe(32)
@@ -484,7 +532,7 @@ def login():
     expires_at = (created_at + datetime.timedelta(days=SESSION_TTL_DAYS)).isoformat()
     conn.execute("DELETE FROM sessions WHERE expires_at IS NULL OR expires_at <= ?", (created_at.isoformat(),))
     conn.execute("INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
-                 (token, user["id"], created_at.isoformat(), expires_at))
+                 (security.session_key(token), user["id"], created_at.isoformat(), expires_at))
     conn.commit()
     return jsonify({
         "token": token,
@@ -495,9 +543,7 @@ def login():
 @app.route("/api/auth/logout", methods=["POST"])
 @login_required
 def logout():
-    auth = request.headers.get("Authorization", "")
-    token = auth[7:].strip()
-    db().execute("DELETE FROM sessions WHERE token = ?", (token,))
+    db().execute("DELETE FROM sessions WHERE token = ?", (g.current_user["session_key"],))
     db().commit()
     return jsonify({"ok": True})
 
@@ -506,7 +552,29 @@ def logout():
 @login_required
 def me():
     u = g.current_user
-    return jsonify({"id": u["id"], "name": u["name"], "email": u["email"]})
+    return jsonify({"id": u["id"], "name": u["name"], "email": u["email"],
+                    "has_password": ":" in u["password_hash"]})
+
+
+@app.route("/api/me", methods=["DELETE"])
+@login_required
+def delete_me():
+    """회원 탈퇴. 계정, 세션, 친구, 알림, 내가 만든 정산을 함께 삭제한다."""
+    user = g.current_user
+    data = body_dict()
+    if data.get("confirm") is not True:
+        return jsonify(error="탈퇴 확인이 필요합니다."), 400
+    conn = db()
+    if ":" in user["password_hash"]:
+        key = str(user["id"])
+        if security.limited(conn, "delete-me", key, 5, 600):
+            return too_many()
+        if not verify_password(str(data.get("password", ""))[:128], user["password_hash"]):
+            security.record(conn, "delete-me", key)
+            return jsonify(error="비밀번호가 일치하지 않습니다."), 403
+    conn.execute("DELETE FROM users WHERE id=?", (user["id"],))
+    conn.commit()
+    return jsonify(ok=True)
 
 
 @app.route("/api/friends", methods=["GET"])
@@ -528,16 +596,21 @@ def _friend_request_create(data):
     value = str(data.get("email_or_name", "")).strip()
     if len(code) > 128 or len(value) > 254 or any(ord(char) < 32 for char in value):
         return jsonify(error="친구 정보가 올바르지 않습니다."), 400
+    if security.hit(conn, "friend-request", str(requester_id), 40, 3600):
+        return too_many("친구 요청을 너무 많이 보냈어요. 잠시 후 다시 시도해 주세요.", 3600)
     if code:
         target = conn.execute("""
             SELECT u.id,u.name,u.email FROM friend_invites i
             JOIN users u ON u.id=i.user_id WHERE i.code=?
         """, (code,)).fetchone()
     elif value:
-        target = conn.execute("""
-            SELECT id,name,email FROM users
-            WHERE email=? COLLATE NOCASE OR name=? COLLATE NOCASE LIMIT 1
-        """, (value,value)).fetchone()
+        # MySQL에는 NOCASE 정렬이 없으므로 LOWER로 비교한다.
+        target = conn.execute("SELECT id,name,email FROM users WHERE email=?", (value.lower(),)).fetchone()
+        if not target:
+            same = conn.execute("SELECT id,name,email FROM users WHERE LOWER(name)=? LIMIT 2", (value.lower(),)).fetchall()
+            if len(same) > 1:
+                return jsonify(error="같은 이름을 쓰는 사용자가 여러 명이에요. 이메일이나 QR 코드로 추가해 주세요."), 409
+            target = same[0] if same else None
     else:
         return jsonify(error="이메일, 이름 또는 친구 QR 코드가 필요합니다."), 400
     if not target:
@@ -562,7 +635,14 @@ def _friend_request_create(data):
         push_user_notification(target["id"], "친구 요청을 수락했습니다", f"{g.current_user['name']}님과 친구가 되었습니다.")
         return jsonify({"id":target["id"],"name":target["name"],"email":target["email"],"status":"accepted"}), 200
 
-    old = conn.execute("SELECT id FROM friend_requests WHERE requester_id=? AND recipient_id=?", (requester_id,target["id"])).fetchone()
+    old = conn.execute("SELECT id,status,responded_at FROM friend_requests WHERE requester_id=? AND recipient_id=?", (requester_id,target["id"])).fetchone()
+    if old and old["status"] == "pending":
+        # 이미 기다리는 요청이면 상대에게 알림을 다시 보내지 않는다.
+        return jsonify({"id":old["id"],"name":target["name"],"status":"pending","already":True}), 200
+    if old and old["status"] == "declined":
+        day_ago = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).isoformat()
+        if str(old["responded_at"] or "") > day_ago:
+            return jsonify(error="지금은 친구 요청을 보낼 수 없어요. 하루 뒤 다시 시도해 주세요."), 409
     if old:
         conn.execute("UPDATE friend_requests SET status='pending',created_at=?,responded_at=NULL WHERE id=?", (timestamp,old["id"]))
         request_id = old["id"]
@@ -577,21 +657,37 @@ def _friend_request_create(data):
     """, (target["id"],"friend_request","새 친구 요청",f"{g.current_user['name']}님이 친구 요청을 보냈습니다.",timestamp))
     conn.commit()
     push_user_notification(target["id"], "새 친구 요청", f"{g.current_user['name']}님이 친구 요청을 보냈습니다.")
-    return jsonify({"id":request_id,"name":target["name"],"email":target["email"],"status":"pending"}), 201
+    return jsonify({"id":request_id,"name":target["name"],"status":"pending"}), 201
 
 
 @app.route("/api/friends/add", methods=["POST"])
 @app.route("/api/friends/requests", methods=["POST"])
 @login_required
 def friends_add():
-    return _friend_request_create(request.get_json(silent=True) or {})
+    return _friend_request_create(body_dict())
 
 
-@app.route("/api/friends/invite", methods=["GET"])
+@app.route("/api/friends/<int:friend_id>", methods=["DELETE"])
+@login_required
+def friends_remove(friend_id):
+    conn, me_id = db(), g.current_user["id"]
+    changed = conn.execute("DELETE FROM friends WHERE (user_id=? AND friend_id=?) OR (user_id=? AND friend_id=?)",
+                           (me_id, friend_id, friend_id, me_id)).rowcount
+    conn.execute("DELETE FROM friend_requests WHERE (requester_id=? AND recipient_id=?) OR (requester_id=? AND recipient_id=?)",
+                 (me_id, friend_id, friend_id, me_id))
+    conn.commit()
+    if not changed:
+        return jsonify(error="친구 목록에서 찾을 수 없습니다."), 404
+    return jsonify(ok=True)
+
+
+@app.route("/api/friends/invite", methods=["GET", "POST"])
 @login_required
 def friends_invite():
     conn = db()
     user_id = g.current_user["id"]
+    if request.method == "POST":  # 새 QR을 만들면 예전 QR은 바로 못 쓰게 된다.
+        conn.execute("DELETE FROM friend_invites WHERE user_id=?", (user_id,))
     invite = conn.execute("SELECT code FROM friend_invites WHERE user_id=?", (user_id,)).fetchone()
     if not invite:
         code = secrets.token_urlsafe(24)
@@ -616,13 +712,15 @@ def friends_requests_list():
         FROM friend_requests r JOIN users u ON u.id=r.recipient_id
         WHERE r.requester_id=? AND r.status='pending' ORDER BY r.id DESC
     """, (uid,)).fetchall()
-    return jsonify({"incoming":[dict(r) for r in incoming],"outgoing":[dict(r) for r in outgoing]})
+    def view(rows):
+        return [dict(dict(r), email=mask_email(r["email"])) for r in rows]
+    return jsonify({"incoming": view(incoming), "outgoing": view(outgoing)})
 
 
 @app.route("/api/friends/requests/<int:request_id>", methods=["POST"])
 @login_required
 def friends_request_respond(request_id):
-    action = str((request.get_json(silent=True) or {}).get("action", "")).strip().lower()
+    action = str(body_dict().get("action", "")).strip().lower()
     if action not in ("accept", "decline"):
         return jsonify(error="요청을 수락하거나 거절해 주세요."), 400
     conn = db()
@@ -652,7 +750,6 @@ def friends_request_respond(request_id):
 @app.route("/api/settlements", methods=["POST"])
 @login_required
 def create_settlement():
-    import json
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(error="JSON 객체 형식으로 정산 정보를 보내 주세요."), 400
@@ -680,6 +777,8 @@ def create_settlement():
         return jsonify(error="참여자 또는 영수증이 너무 많습니다."), 400
     owner_id = g.current_user["id"]
     conn = db()
+    if security.hit(conn, "settlement-create", str(owner_id), 60, 3600):
+        return too_many("정산을 너무 많이 만들었어요. 잠시 후 다시 시도해 주세요.", 3600)
     # Serialize duplicate requests before checking the idempotency key.
     conn.execute("BEGIN IMMEDIATE")
     if request_id:
@@ -702,11 +801,29 @@ def create_settlement():
             raise ValueError("영수증 총액은 양의 정수여야 합니다.")
         for p in participants:
             uid = p.get("user_id")
-            if uid is not None and (isinstance(uid, bool) or not isinstance(uid, int)
-                    or not db().execute("SELECT id FROM users WHERE id=?", (uid,)).fetchone()):
+            if uid is not None and (isinstance(uid, bool) or not isinstance(uid, int)):
                 raise ValueError("유효하지 않은 참여자 사용자 ID입니다.")
+            # 친구가 아닌 사람의 계정에 정산 알림을 보내지 못하게 연결을 끊는다.
+            if uid is not None and uid != owner_id and not conn.execute(
+                    "SELECT 1 FROM friends WHERE user_id=? AND friend_id=?", (owner_id, uid)).fetchone():
+                p["user_id"] = None
         if any(not isinstance(r.get("items", []), list) or len(r.get("items", [])) > 200 for r in receipts):
             raise ValueError("영수증 항목은 배열이어야 합니다.")
+        for receipt in receipts:
+            clean = []
+            for item in receipt.get("items", []):
+                if not isinstance(item, dict):
+                    raise ValueError("영수증 항목 형식이 올바르지 않습니다.")
+                label = " ".join(str(item.get("item", "")).split())
+                qty, price = item.get("qty"), item.get("price")
+                if (not label or len(label) > 100 or isinstance(qty, bool) or isinstance(price, bool)
+                        or not isinstance(qty, int) or not isinstance(price, int)
+                        or not 1 <= qty <= 10000 or not 0 <= price <= 1_000_000_000):
+                    raise ValueError("품목 이름, 수량, 금액을 확인해 주세요.")
+                clean.append({"item": label, "qty": qty, "price": price})
+            if clean and sum(item["price"] for item in clean) != receipt["total_amount"]:
+                raise ValueError("품목 금액 합계가 영수증 총액과 다릅니다.")
+            receipt["items"] = clean
         total_amount = sum(r["total_amount"] for r in receipts)
         if total_amount > 9_000_000_000_000_000:
             raise ValueError("정산 금액이 허용 범위를 초과했습니다.")
@@ -744,11 +861,14 @@ def create_settlement():
         if name and amount > 0:
             conn.execute("""
                 INSERT INTO settlement_participants
-                (settlement_id,user_id,name,amount,status)
-                VALUES(?,?,?,?, 'pending')
-            """, (settlement_id, user_id, name, amount))
+                (settlement_id,user_id,name,amount,status,paid_at)
+                VALUES(?,?,?,?,?,?)
+            """, (settlement_id, user_id, name, amount,
+                  "paid" if user_id == owner_id else "pending",
+                  now() if user_id == owner_id else None))
 
-            if user_id:
+            # 결제한 본인 몫은 이미 낸 돈이므로 입금 완료로 두고 알림도 보내지 않는다.
+            if user_id and user_id != owner_id:
                 notification_message = f"{g.current_user['name']}님이 {amount:,}원 정산을 요청했습니다."
                 conn.execute("""
                     INSERT INTO notifications(user_id,kind,title,message,settlement_id,created_at)
@@ -781,13 +901,104 @@ def settlement_owner_view(settlement_id):
     return jsonify(payload)
 
 
+@app.route("/api/settlements/<int:settlement_id>", methods=["DELETE"])
+@login_required
+def settlement_delete(settlement_id):
+    """정산을 지우면 공유한 링크도 바로 열리지 않는다."""
+    conn = db()
+    changed = conn.execute("DELETE FROM settlements WHERE id=? AND owner_id=?",
+                           (settlement_id, g.current_user["id"])).rowcount
+    if changed:
+        conn.execute("DELETE FROM notifications WHERE settlement_id=?", (settlement_id,))
+    conn.commit()
+    if not changed:
+        return jsonify(error="정산 내역을 찾을 수 없습니다."), 404
+    return jsonify(ok=True)
+
+
+@app.route("/api/settlements/<int:settlement_id>/participants/<int:participant_id>", methods=["POST"])
+@login_required
+def participant_status(settlement_id, participant_id):
+    """정산을 만든 사람이 통장을 확인하고 입금 여부를 직접 표시한다."""
+    paid = body_dict().get("paid")
+    if not isinstance(paid, bool):
+        return jsonify(error="입금 여부가 올바르지 않습니다."), 400
+    conn = db()
+    row = conn.execute("""
+        SELECT p.id, p.transaction_id FROM settlement_participants p JOIN settlements s ON s.id=p.settlement_id
+        WHERE p.id=? AND s.id=? AND s.owner_id=?
+    """, (participant_id, settlement_id, g.current_user["id"])).fetchone()
+    if not row:
+        return jsonify(error="참여자를 찾을 수 없습니다."), 404
+    if not paid and row["transaction_id"]:
+        return jsonify(error="은행 입금으로 확인된 항목은 되돌릴 수 없어요."), 409
+    conn.execute("UPDATE settlement_participants SET status=?, paid_at=? WHERE id=?",
+                 ("paid" if paid else "pending", now() if paid else None, participant_id))
+    conn.commit()
+    return jsonify(ok=True, status="paid" if paid else "pending")
+
+
+@app.route("/api/settlements/<int:settlement_id>/remind", methods=["POST"])
+@login_required
+def settlement_remind(settlement_id):
+    conn, owner_id = db(), g.current_user["id"]
+    if not conn.execute("SELECT 1 FROM settlements WHERE id=? AND owner_id=?", (settlement_id, owner_id)).fetchone():
+        return jsonify(error="정산 내역을 찾을 수 없습니다."), 404
+    people = conn.execute("""
+        SELECT user_id, amount FROM settlement_participants
+        WHERE settlement_id=? AND status='pending' AND user_id IS NOT NULL AND user_id<>?
+    """, (settlement_id, owner_id)).fetchall()
+    if not people:
+        return jsonify(error="앱으로 알릴 수 있는 미입금 친구가 없어요. 링크를 다시 공유해 주세요."), 409
+    if security.hit(conn, "remind", str(settlement_id), 1, 3600):
+        return too_many("알림은 한 시간에 한 번만 보낼 수 있어요.", 3600)
+    for person in people:
+        message = f"{g.current_user['name']}님에게 보낼 {person['amount']:,}원이 남아 있어요."
+        conn.execute("INSERT INTO notifications(user_id,kind,title,message,settlement_id,created_at) VALUES(?,?,?,?,?,?)",
+                     (person["user_id"], "settlement_request", "정산 다시 알림", message, settlement_id, now()))
+    conn.commit()
+    for person in people:
+        push_user_notification(person["user_id"], "정산 다시 알림",
+                               f"{g.current_user['name']}님에게 보낼 {person['amount']:,}원이 남아 있어요.")
+    return jsonify(ok=True, count=len(people))
+
+
+@app.route("/api/settlements/received", methods=["GET"])
+@login_required
+def settlements_received():
+    """친구가 나에게 보낸 정산 요청."""
+    uid = g.current_user["id"]
+    rows = db().execute("""
+        SELECT s.id, s.created_at, s.bank, s.account, s.public_token, s.total_amount,
+               u.name AS owner_name, p.amount, p.status
+        FROM settlement_participants p JOIN settlements s ON s.id=p.settlement_id
+        JOIN users u ON u.id=s.owner_id
+        WHERE p.user_id=? AND s.owner_id<>? ORDER BY s.id DESC LIMIT 50
+    """, (uid, uid)).fetchall()
+    api = urllib.parse.quote(API_BASE_URL, safe="")
+    return jsonify([{
+        "id": r["id"], "date": str(r["created_at"])[:10], "owner_name": r["owner_name"],
+        "amount": r["amount"], "status": r["status"], "total": r["total_amount"],
+        "bank": r["bank"], "account": r["account"],
+        "share_url": WEB_URL + "?token=" + r["public_token"] + "&api=" + api,
+    } for r in rows])
+
+
 @app.route("/api/public/settlements/<token>", methods=["GET"])
 def public_settlement_view(token):
     row = public_settlement(token)
     if not row:
         return jsonify({"error": "정산 링크가 유효하지 않습니다."}), 404
-    payload = settlement_json(row["id"])
-    return jsonify(payload)
+    full = settlement_json(row["id"])
+    # 링크만 있으면 볼 수 있는 화면이므로 송금에 필요한 정보만 내보낸다.
+    # 회원 번호, 은행 거래 번호, 입금 시각은 빼고 보낸다.
+    return jsonify({
+        "owner_name": full["owner_name"], "bank": full["bank"], "account": full["account"],
+        "total_amount": full["total_amount"], "created_at": full["created_at"],
+        "participants": [{key: p[key] for key in ("id", "name", "amount", "status")}
+                         for p in full["participants"]],
+        "receipts": full["receipts"],
+    })
 
 
 @app.route("/api/payments/webhook", methods=["POST"])
@@ -795,17 +1006,20 @@ def payment_webhook():
     if not WEBHOOK_SECRET:
         return jsonify({"error": "webhook is not configured"}), 503
     signature = request.headers.get("X-DutchPay-Secret", "")
-    if not hmac.compare_digest(signature, WEBHOOK_SECRET):
+    if not hmac.compare_digest(signature.encode("utf-8"), WEBHOOK_SECRET.encode("utf-8")):
         return jsonify({"error": "invalid webhook secret"}), 401
 
-    data = request.get_json(silent=True) or {}
-    settlement_id = data.get("settlement_id")
-    amount = int(data.get("amount", 0) or 0)
-    sender_user_id = data.get("sender_user_id")
+    data = body_dict()
+    try:
+        settlement_id = int(data.get("settlement_id") or 0)
+        amount = int(data.get("amount") or 0)
+        sender_user_id = int(data.get("sender_user_id") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "settlement_id와 amount는 숫자여야 합니다."}), 400
     sender_name = str(data.get("sender_name", "")).strip()
     transaction_id = str(data.get("transaction_id", "")).strip()
 
-    if not settlement_id or not amount or not transaction_id:
+    if settlement_id <= 0 or amount <= 0 or not transaction_id or len(transaction_id) > 255:
         return jsonify({"error": "settlement_id, amount, transaction_id가 필요합니다."}), 400
 
     conn = db()
@@ -827,18 +1041,20 @@ def payment_webhook():
         """, (settlement_id, sender_user_id, amount)).fetchone()
 
     if not participant and sender_name:
-        participant = conn.execute("""
+        named = conn.execute("""
             SELECT * FROM settlement_participants
-            WHERE settlement_id=? AND name=? AND status='pending' AND amount=?
-            LIMIT 1
-        """, (settlement_id, sender_name, amount)).fetchone()
+            WHERE settlement_id=? AND name=? AND status='pending' AND amount=? LIMIT 2
+        """, (settlement_id, sender_name, amount)).fetchall()
+        participant = named[0] if len(named) == 1 else None
 
-    if not participant:
-        participant = conn.execute("""
+    # 보낸 사람을 모를 때만 금액으로 찾고, 같은 금액이 두 명 이상이면 확정하지 않는다.
+    # 다른 사람을 입금 완료로 잘못 표시하는 일을 막는다.
+    if not participant and not sender_name and not sender_user_id:
+        same = conn.execute("""
             SELECT * FROM settlement_participants
-            WHERE settlement_id=? AND status='pending' AND amount=?
-            ORDER BY id LIMIT 1
-        """, (settlement_id, amount)).fetchone()
+            WHERE settlement_id=? AND status='pending' AND amount=? LIMIT 2
+        """, (settlement_id, amount)).fetchall()
+        participant = same[0] if len(same) == 1 else None
 
     if not participant:
         return jsonify({
@@ -848,11 +1064,14 @@ def payment_webhook():
         }), 200
 
     paid_time = now()
-    conn.execute("""
+    changed = conn.execute("""
         UPDATE settlement_participants
         SET status='paid', paid_at=?, transaction_id=?
-        WHERE id=?
-    """, (paid_time, transaction_id, participant["id"]))
+        WHERE id=? AND status='pending'
+    """, (paid_time, transaction_id, participant["id"])).rowcount
+    if changed != 1:
+        conn.rollback()
+        return jsonify({"ok": True, "duplicate": True})
 
     settlement = conn.execute(
         "SELECT owner_id FROM settlements WHERE id=?", (settlement_id,)
@@ -891,16 +1110,31 @@ def _vision_client():
     return vision.ImageAnnotatorClient()
 
 
+def _flatten_light(image):
+    """손이나 휴대폰 그림자를 지운다: 각 부분의 종이 밝기를 재서 종이가 고르게 하얘지도록 나눈다."""
+    from PIL import Image, ImageChops, ImageFilter, ImageOps
+    small = image.copy()
+    small.thumbnail((400, 400))
+    paper = small.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(8))
+    paper = paper.resize(image.size, Image.Resampling.BICUBIC)
+    # 흰색에서 (종이 밝기 - 화소)를 뺀 뒤, 어두운 곳은 대비를 그만큼 키운다.
+    ink = ImageChops.subtract(paper, image)
+    boost = paper.point([min(255, round(64 * 235 / max(60, v))) for v in range(256)])
+    ink = ImageChops.multiply(ink, boost)      # 0~255 범위를 지키려고 1/4로 곱하고
+    ink = ink.point([min(255, v * 4) for v in range(256)])  # 다시 4배로 되돌린다.
+    return ImageOps.autocontrast(ImageChops.invert(ink), cutoff=(1, 0))
+
+
 def _prepare_receipt_image(image_bytes):
     """Normalize common phone captures before OCR without retaining uploads."""
     try:
-        from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+        from PIL import Image, ImageFilter, ImageOps
         image = Image.open(io.BytesIO(image_bytes))
-        # Avoid allocating several copies of a full phone camera frame.
+        # JPEG은 작은 크기로 바로 풀어 5천만 화소 사진도 메모리를 적게 쓴다.
+        image.draft('L', (2800, 2800))
         if image.width * image.height > 36_000_000:
             image.close()
             return image_bytes, {"preprocessed": False}
-        image.draft('L', (2800, 2800))
         image.thumbnail((3200, 3200), Image.Resampling.LANCZOS)
         image = ImageOps.exif_transpose(image).convert("L")
         # Small camera frames lose Korean glyph detail; upscale only when useful.
@@ -908,9 +1142,8 @@ def _prepare_receipt_image(image_bytes):
         if longest < 1800:
             scale = min(2.5, 2200 / max(1, longest))
             image = image.resize((round(image.width * scale), round(image.height * scale)), Image.Resampling.LANCZOS)
-        image = ImageOps.autocontrast(image, cutoff=1)
-        image = ImageEnhance.Contrast(image).enhance(1.35)
-        image = image.filter(ImageFilter.UnsharpMask(radius=1.4, percent=130, threshold=3))
+        image = _flatten_light(image)
+        image = image.filter(ImageFilter.UnsharpMask(radius=1.4, percent=90, threshold=3))
         output = io.BytesIO()
         image.save(output, format="JPEG", quality=92, optimize=False)
         return output.getvalue(), {"preprocessed": True, "width": image.width, "height": image.height}
@@ -926,20 +1159,52 @@ def _ocr_quality(items, total, raw_text):
     return round(min(1, score), 2)
 
 
+def _straighten(words):
+    """기울거나 옆으로 찍힌 사진도 같은 줄은 같은 높이가 되도록 글자 위치를 돌린다.
+
+    words: [(글자, 네 꼭짓점)]. 꼭짓점은 글자를 바로 읽는 방향의 왼쪽 위에서 시작한다.
+    """
+    slopes = []
+    for text, points in words:
+        if len(text) < 2 or len(points) != 4:
+            continue  # 한 글자짜리는 기울기가 부정확하다.
+        dx = (points[1][0] - points[0][0] + points[2][0] - points[3][0]) / 2
+        dy = (points[1][1] - points[0][1] + points[2][1] - points[3][1]) / 2
+        if math.hypot(dx, dy) > 0:
+            slopes.append((math.hypot(dx, dy), dx, dy))
+    if not slopes:
+        return words
+    # 긴 글자를 더 믿고 대략의 방향을 구한 뒤, 그 방향에서 벗어난 정도의 중앙값으로 다듬는다.
+    rough = math.atan2(sum(s[2] for s in slopes), sum(s[1] for s in slopes))
+    offsets = sorted((math.atan2(dy, dx) - rough + math.pi) % (2 * math.pi) - math.pi for _l, dx, dy in slopes)
+    angle = rough + offsets[len(offsets) // 2]
+    if abs(angle) < 0.003:
+        return words
+    cos, sin = math.cos(-angle), math.sin(-angle)
+    turned = [(text, [(x * cos - y * sin, x * sin + y * cos) for x, y in points]) for text, points in words]
+    left = min(x for _t, points in turned for x, _y in points)
+    top = min(y for _t, points in turned for _x, y in points)
+    return [(text, [(x - left, y - top) for x, y in points]) for text, points in turned]
+
+
 def _receipt_lines(response):
     """Recover printed rows from word bounding boxes instead of column text order."""
     words = []
     annotation = response.full_text_annotation
     for page in annotation.pages:
-        page_words = []
+        page_words, found = [], []
         for block in page.blocks:
             for paragraph in block.paragraphs:
                 for word in paragraph.words:
                     text = "".join(symbol.text for symbol in word.symbols)
                     vertices = word.bounding_box.vertices
                     if text and vertices:
-                        xs = [v.x for v in vertices]; ys = [v.y for v in vertices]
-                        page_words.append((sum(ys)/len(ys), min(xs), max(ys)-min(ys), text, max(xs)))
+                        found.append((text, [(v.x, v.y) for v in vertices]))
+        straight = _straighten(found)
+        page_width = page.width if straight is found else max(x for _t, points in straight for x, _y in points)
+        for text, points in straight:
+            xs = [x for x, _y in points]; ys = [y for _x, y in points]
+            page_words.append((sum(ys)/len(ys), min(xs), max(ys)-min(ys), text, max(xs)))
         rows = []
         for y, x, height, text, right in sorted(page_words):
             candidates = [r for r in rows if abs(r[0]-y) <= max(3, min(r[1], height)*0.45)]
@@ -952,11 +1217,14 @@ def _receipt_lines(response):
         for row in sorted(rows):
             cells = sorted(row[2])
             # Separate far-right diagram captions from the printed receipt.
-            if cells and page.width:
+            if cells and page_width:
                 cutoff = None
                 for i in range(1, len(cells)):
-                    if (cells[i][0] > page.width * 0.70 and
-                            cells[i][0] - cells[i-1][2] > max(25, row[1] * 2)):
+                    if (cells[i][0] > page_width * 0.70 and
+                            cells[i][0] - cells[i-1][2] > max(25, row[1] * 2) and
+                            # 금액이나 '금액' 제목이면 영수증 안의 칸이므로 자르지 않는다.
+                            not any(re.fullmatch(r"[₩\\]?[0-9][0-9,.]*원?|금액?|액|가격|AMOUNT|PRICE", c[1], re.I)
+                                    for c in cells[i:])):
                         cutoff = i
                         break
                 if cutoff is not None:
@@ -1055,13 +1323,26 @@ def ocr_receipt():
     uploaded = request.files.get("image")
     if uploaded is None:
         return jsonify({"error": "영수증 이미지가 필요합니다."}), 400
-    if not (uploaded.mimetype or "").lower().startswith("image/"):
-        return jsonify({"error": "이미지 파일만 업로드할 수 있습니다."}), 400
     image_bytes = uploaded.read()
     if not image_bytes:
         return jsonify({"error": "빈 이미지입니다."}), 400
     if len(image_bytes) > 10 * 1024 * 1024:
         return jsonify({"error": "이미지는 10MB 이하로 선택해 주세요."}), 413
+    # 파일 이름이나 형식 표시는 속일 수 있으므로 실제 내용으로 사진인지 확인한다.
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(image_bytes)) as probe:
+            if probe.format not in ("JPEG", "PNG", "WEBP", "MPO") or probe.width * probe.height > 120_000_000:
+                raise ValueError("unsupported image")
+            probe.verify()
+    except ImportError:
+        pass
+    except Exception:
+        return jsonify({"error": "JPG, PNG, WEBP 사진만 읽을 수 있어요."}), 400
+    # 인식할 때마다 비용이 들기 때문에 사용자별로 횟수를 제한한다.
+    user_key = str(g.current_user["id"])
+    if security.limited(db(), "ocr", user_key, 150, 86400) or security.hit(db(), "ocr", user_key, 40, 3600):
+        return too_many("영수증 인식을 너무 많이 사용했어요. 잠시 후 다시 시도하거나 직접 입력해 주세요.", 3600)
     try:
         prepared_image, image_meta = _prepare_receipt_image(image_bytes)
         client = _vision_client()
@@ -1102,9 +1383,11 @@ def ocr_receipt():
         return jsonify({"items": items, "total": total, "raw_text": raw_text,
                         "warnings": warnings, "needs_review": bool(warnings),
                         "confidence": confidence, "image_processing": image_meta,
-                        "ocr_revision": "receipt-v4"})
-    except Exception as exc:
-        return jsonify({"error": f"영수증 OCR 처리에 실패했습니다: {exc}"}), 500
+                        "ocr_revision": "receipt-v5"})
+    except Exception:
+        # 내부 설정이나 키 정보가 섞일 수 있어 자세한 내용은 서버 로그에만 남긴다.
+        app.logger.exception("OCR failed: %s", g.trace_id)
+        return jsonify({"error": "영수증을 읽지 못했어요. 다시 촬영하거나 직접 입력해 주세요.", "request_id": g.trace_id}), 502
 
 
 @app.route("/api/settlements", methods=["GET"])
@@ -1121,7 +1404,7 @@ def settlements_list():
     placeholders = ','.join('?' for _ in ids)
     members = {key: [] for key in ids}
     for row in conn.execute(f"""
-        SELECT settlement_id, name, amount, status, paid_at
+        SELECT settlement_id, id, name, user_id, amount, status, paid_at
         FROM settlement_participants WHERE settlement_id IN ({placeholders})
         ORDER BY settlement_id, id
     """, ids).fetchall():

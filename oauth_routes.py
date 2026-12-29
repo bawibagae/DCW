@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from flask import jsonify, redirect, request
 from oauth_config import get_callback_uri
 from dcw_redirect import return_uri
+import server_security as security
 
 PROVIDERS = {
     'google': ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token', 'https://openidconnect.googleapis.com/v1/userinfo'),
@@ -98,6 +99,9 @@ def register_oauth(app, db):
         if not isinstance(proof, str) or not SAFE.fullmatch(proof):
             return jsonify(error='잘못된 요청입니다.'), 400
         conn = db()
+        security.ensure_rate_table(conn)
+        if security.hit(conn, 'oauth-ip', security.client_ip(), 80, 600):
+            return jsonify(error='로그인 시도가 너무 많아요. 10분 뒤 다시 시도해 주세요.'), 429
         uid = 'BIGINT UNSIGNED' if conn.engine == 'mysql' else 'INTEGER'
         conn.execute('CREATE TABLE IF NOT EXISTS oauth_pending (state VARCHAR(64) PRIMARY KEY, provider VARCHAR(10) NOT NULL, proof VARCHAR(64) NOT NULL, browser VARCHAR(64), expires BIGINT NOT NULL, status VARCHAR(16) NOT NULL, user_id '+uid+')')
         conn.execute('CREATE TABLE IF NOT EXISTS oauth_identities (provider VARCHAR(10) NOT NULL, subject_hash VARCHAR(64) NOT NULL, user_id '+uid+' NOT NULL, PRIMARY KEY (provider,subject_hash), FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)')
@@ -518,6 +522,6 @@ def register_oauth(app, db):
         expires_at = (created_at + datetime.timedelta(days=SESSION_TTL_DAYS)).isoformat()
         conn.execute('DELETE FROM sessions WHERE expires_at IS NULL OR expires_at <= ?',(created_at.isoformat(),))
         conn.execute('INSERT INTO sessions (token,user_id,created_at,expires_at) VALUES (?,?,?,?)',
-                     (token,user['id'],created_at.isoformat(),expires_at))
+                     (security.session_key(token),user['id'],created_at.isoformat(),expires_at))
         conn.commit()
         return jsonify(token=token,user=dict(user))

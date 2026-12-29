@@ -50,7 +50,9 @@ class TestDatabase:
 
                 user_id INTEGER NOT NULL,
 
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+
+                expires_at TEXT
 
             );
 
