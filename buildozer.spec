@@ -9,7 +9,7 @@ title = DutchPay
 package.name = dcw
 package.domain = com.jaewoo
 
-version = 2.1.0
+version = 2.3.0
 
 p4a.branch = develop
 
@@ -24,7 +24,7 @@ source.include_exts = py,kv,png,jpg,jpeg,ttf,xml
 
 source.exclude_dirs = venv,bin,web,migrations,.buildozer,__pycache__,server_optimized,.git
 
-source.exclude_patterns = server.py,server_security.py,fix_dcw.py,validation.py,ocr_service.py,oauth_entry.py,oauth_routes.py,oauth_config.py,terms_routes.py,push_routes.py,check.py,optimize_server.py,apply_kakao.py,apply_dcw_auth.py,firebase_resources.py,test_*.py,*.json,*.db*,*.log,*.bak
+source.exclude_patterns = server.py,receipt_parser.py,server_security.py,fix_dcw.py,validation.py,ocr_service.py,oauth_entry.py,oauth_routes.py,oauth_config.py,terms_routes.py,push_routes.py,check.py,optimize_server.py,apply_kakao.py,apply_dcw_auth.py,firebase_resources.py,test_*.py,*.json,*.db*,*.log,*.bak
 
 
 # ============================================================

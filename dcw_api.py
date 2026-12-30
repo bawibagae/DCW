@@ -209,13 +209,17 @@ def read_receipt(path, token):
     with tempfile.TemporaryDirectory(prefix="dcw-scan-") as folder:
         try:
             with Image.open(path) as image:
-                image.draft("L", (2600, 2600))  # 큰 JPEG도 메모리를 적게 쓰며 연다.
+                # 긴 영수증도 글자가 뭉개지지 않게 짧은 변(글자 폭)을 기준으로 줄인다.
+                scale = min(1, 1800 / min(image.size), 5200 / max(image.size))
+                wanted = tuple(max(1, round(side * scale)) for side in image.size)
+                image.draft("L", wanted)  # 큰 JPEG도 메모리를 적게 쓰며 연다.
                 photo = ImageOps.exif_transpose(image).convert("L")
-            photo.thumbnail((2600, 2600), Image.Resampling.LANCZOS)
+            limit = max(wanted), max(wanted)
+            photo.thumbnail(limit, Image.Resampling.LANCZOS)
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             raise ApiError("이 사진은 열 수 없어요. 다른 사진을 선택해 주세요.") from exc
         small = os.path.join(folder, "receipt.jpg")
-        photo.save(small, quality=88)
+        photo.save(small, quality=90)
         result = clean_ocr_receipt(_upload(small, token))
         problem = "" if result["items"] else photo_problem(photo)
         if problem:

@@ -38,6 +38,8 @@ AUTH_TIMEOUT = 295
 POLL_INTERVAL = 1.5
 
 MAX_NETWORK_ERRORS = 3
+RETURN_GRACE = 6      # 인증 화면이 닫힌 뒤 서버 결과를 더 기다리는 시간(초)
+PREPARE_TRIES = 3     # 잠든 서버가 깨어날 때까지 다시 시도하는 횟수
 
 REQUEST_CODES = itertools.count(0x6100)
 
@@ -253,6 +255,20 @@ class KakaoLoginFlow:
         "ssl":
             "안전한 서버 연결을 확인하지 못했어요.",
 
+        # 카카오가 알려 준 오류 번호별 안내. 서버 설정 문제라 휴대폰에서는 해결할 수 없다.
+        "provider:KOE010":
+            "서버의 KAKAO_CLIENT_SECRET 값이 카카오 설정과 달라요. (KOE010)",
+
+        "provider:KOE101":
+            "서버의 KAKAO_REST_API_KEY 값이 올바르지 않아요. (KOE101)",
+
+        "provider:KOE303":
+            "서버의 KAKAO_REDIRECT_URI가 카카오 설정과 달라요. (KOE303)",
+
+        "provider:network":
+            "서버가 카카오에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.",
+
+
     }
 
     def __init__(self, screen, ui, vendor="kakao"):
@@ -278,6 +294,7 @@ class KakaoLoginFlow:
         self.success_data = None
 
         self.closed = False
+        self.returned = None  # 인증 화면이 결과 없이 닫힌 (시각, 이유)
 
         self.buttons = []
 
@@ -410,6 +427,8 @@ class KakaoLoginFlow:
             return
 
         first_open = self.state == "idle"
+
+        self.returned = None
 
         self.retire()
 
@@ -823,10 +842,9 @@ class KakaoLoginFlow:
             title = "로그인을 완료하지 못했어요"
 
             description = (
-
-                "네트워크 연결을 확인한 후 "
-                "다시 시도해 주세요."
-
+                "네트워크 연결을 확인한 후 다시 시도해 주세요."
+                if reason in ("network", "ssl", "timeout")
+                else "잠시 후 다시 시도하거나 이메일로 로그인해 주세요."
             )
 
         # ----------------------------------------------------
@@ -861,13 +879,7 @@ class KakaoLoginFlow:
 
                 body,
 
-                self.ERROR_MESSAGES.get(
-
-                    reason,
-
-                    self.ERROR_MESSAGES["server"],
-
-                ),
+                self.message(reason),
 
                 13,
 
@@ -1132,6 +1144,14 @@ class KakaoLoginFlow:
     # ========================================================
     # 실패
     # ========================================================
+
+    def message(self, reason):
+        if reason in self.ERROR_MESSAGES:
+            return self.ERROR_MESSAGES[reason]
+        if reason.startswith("provider:"):
+            name = "카카오" if self.vendor == "kakao" else "Google"
+            return name + "가 로그인을 거절했어요. (" + reason[9:] + ")"
+        return self.ERROR_MESSAGES["server"]
 
     def fail(self, job, reason):
 
@@ -1534,14 +1554,10 @@ class KakaoLoginFlow:
 
                 )
 
-                Clock.schedule_once(
-
-                    lambda dt, value=reason:
-                        self.fail(job, value),
-
-                    0,
-
-                )
+                # 카카오톡 앱에 다녀오면 로그인이 됐는데도 '취소'로 돌아오는 휴대폰이 있다.
+                # 바로 실패로 처리하지 않고 서버에 결과를 먼저 물어본다.
+                self.returned = (time.monotonic(), reason)
+                ready.set()
 
             self.activity_listener = result
 
@@ -1864,6 +1880,9 @@ class KakaoLoginFlow:
 
                         reason = data.get("reason")
 
+                        if reason == "provider":
+                            code = str(data.get("code") or "unknown")[:12]
+                            raise KakaoLoginError("provider:" + code)
                         if reason in (
 
                             "denied",
@@ -1908,17 +1927,20 @@ class KakaoLoginFlow:
 
                 ).hexdigest()
 
-                prepared = post(
-
-                    "prepare",
-
-                    {
-
-                        "challenge": challenge,
-
-                    },
-
-                )
+                prepared = None
+                for attempt in range(1, PREPARE_TRIES + 1):
+                    try:
+                        prepared = post("prepare", {"challenge": challenge})
+                        break
+                    except requests.exceptions.SSLError:
+                        raise
+                    except (requests.Timeout, requests.ConnectionError, KakaoLoginError) as exc:
+                        # 쉬던 서버는 깨어나는 동안 연결이 끊기거나 안내 페이지를 보낸다.
+                        waking = not isinstance(exc, KakaoLoginError) or str(exc) == "server"
+                        if not waking or attempt == PREPARE_TRIES:
+                            raise
+                        if job.wait(3):
+                            return
 
                 state = prepared.get("state")
 
@@ -2052,6 +2074,8 @@ class KakaoLoginFlow:
                         continue
 
                     if data.get("status") == "pending":
+                        if self.returned and time.monotonic() - self.returned[0] > RETURN_GRACE:
+                            raise KakaoLoginError(self.returned[1])
 
                         if job.wait(POLL_INTERVAL):
 

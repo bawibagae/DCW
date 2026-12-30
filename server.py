@@ -7,13 +7,13 @@ import hmac
 import datetime
 import urllib.parse
 import json
-import math
 import io
 import threading
 from functools import wraps, lru_cache
 
 from flask import Flask, Response, request, jsonify, g
 from werkzeug.exceptions import HTTPException
+import receipt_parser
 import server_security as security
 try:
     from dotenv import load_dotenv
@@ -460,7 +460,7 @@ def settlement_json(settlement_id, owner_id=None):
 @app.route("/api/health", methods=["GET"])
 def health():
     db().execute("SELECT 1").fetchone()
-    return jsonify({"ok": True, "revision": "dcw-2.0"})
+    return jsonify({"ok": True, "revision": "dcw-2.3"})
 
 
 @app.route("/api/auth/register", methods=["POST"])
@@ -1125,17 +1125,24 @@ def _flatten_light(image):
     return ImageOps.autocontrast(ImageChops.invert(ink), cutoff=(1, 0))
 
 
+def _photo_size(size, short=1800, long=5200):
+    """긴 영수증을 긴 변만 보고 줄이면 글자가 뭉개진다. 짧은 변(글자 폭)을 기준으로 줄인다."""
+    scale = min(1, short / max(1, min(size)), long / max(1, max(size)))
+    return max(1, round(size[0] * scale)), max(1, round(size[1] * scale))
+
+
 def _prepare_receipt_image(image_bytes):
     """Normalize common phone captures before OCR without retaining uploads."""
     try:
         from PIL import Image, ImageFilter, ImageOps
         image = Image.open(io.BytesIO(image_bytes))
         # JPEG은 작은 크기로 바로 풀어 5천만 화소 사진도 메모리를 적게 쓴다.
-        image.draft('L', (2800, 2800))
+        wanted = _photo_size(image.size)
+        image.draft('L', wanted)
         if image.width * image.height > 36_000_000:
             image.close()
             return image_bytes, {"preprocessed": False}
-        image.thumbnail((3200, 3200), Image.Resampling.LANCZOS)
+        image.thumbnail(wanted, Image.Resampling.LANCZOS)
         image = ImageOps.exif_transpose(image).convert("L")
         # Small camera frames lose Korean glyph detail; upscale only when useful.
         longest = max(image.size)
@@ -1152,167 +1159,13 @@ def _prepare_receipt_image(image_bytes):
         return image_bytes, {"preprocessed": False}
 
 
-def _ocr_quality(items, total, raw_text):
-    total_label = bool(re.search(r"총합|합계|총액|결제|TOTAL", re.sub(r"\s+", "", raw_text), re.I))
-    item_total = sum(int(item.get("price", 0)) for item in items)
-    score = min(0.55, len(items) * 0.14) + (0.3 if total_label else 0) + (0.15 if items and item_total == total else 0)
-    return round(min(1, score), 2)
-
-
-def _straighten(words):
-    """기울거나 옆으로 찍힌 사진도 같은 줄은 같은 높이가 되도록 글자 위치를 돌린다.
-
-    words: [(글자, 네 꼭짓점)]. 꼭짓점은 글자를 바로 읽는 방향의 왼쪽 위에서 시작한다.
-    """
-    slopes = []
-    for text, points in words:
-        if len(text) < 2 or len(points) != 4:
-            continue  # 한 글자짜리는 기울기가 부정확하다.
-        dx = (points[1][0] - points[0][0] + points[2][0] - points[3][0]) / 2
-        dy = (points[1][1] - points[0][1] + points[2][1] - points[3][1]) / 2
-        if math.hypot(dx, dy) > 0:
-            slopes.append((math.hypot(dx, dy), dx, dy))
-    if not slopes:
-        return words
-    # 긴 글자를 더 믿고 대략의 방향을 구한 뒤, 그 방향에서 벗어난 정도의 중앙값으로 다듬는다.
-    rough = math.atan2(sum(s[2] for s in slopes), sum(s[1] for s in slopes))
-    offsets = sorted((math.atan2(dy, dx) - rough + math.pi) % (2 * math.pi) - math.pi for _l, dx, dy in slopes)
-    angle = rough + offsets[len(offsets) // 2]
-    if abs(angle) < 0.003:
-        return words
-    cos, sin = math.cos(-angle), math.sin(-angle)
-    turned = [(text, [(x * cos - y * sin, x * sin + y * cos) for x, y in points]) for text, points in words]
-    left = min(x for _t, points in turned for x, _y in points)
-    top = min(y for _t, points in turned for _x, y in points)
-    return [(text, [(x - left, y - top) for x, y in points]) for text, points in turned]
-
-
 def _receipt_lines(response):
-    """Recover printed rows from word bounding boxes instead of column text order."""
-    words = []
-    annotation = response.full_text_annotation
-    for page in annotation.pages:
-        page_words, found = [], []
-        for block in page.blocks:
-            for paragraph in block.paragraphs:
-                for word in paragraph.words:
-                    text = "".join(symbol.text for symbol in word.symbols)
-                    vertices = word.bounding_box.vertices
-                    if text and vertices:
-                        found.append((text, [(v.x, v.y) for v in vertices]))
-        straight = _straighten(found)
-        page_width = page.width if straight is found else max(x for _t, points in straight for x, _y in points)
-        for text, points in straight:
-            xs = [x for x, _y in points]; ys = [y for _x, y in points]
-            page_words.append((sum(ys)/len(ys), min(xs), max(ys)-min(ys), text, max(xs)))
-        rows = []
-        for y, x, height, text, right in sorted(page_words):
-            candidates = [r for r in rows if abs(r[0]-y) <= max(3, min(r[1], height)*0.45)]
-            row = min(candidates, key=lambda r: abs(r[0]-y)) if candidates else None
-            if row is None:
-                rows.append([y, height, [(x, text, right)]])
-            else:
-                count = len(row[2]); row[0] = (row[0]*count+y)/(count+1)
-                row[2].append((x, text, right))
-        for row in sorted(rows):
-            cells = sorted(row[2])
-            # Separate far-right diagram captions from the printed receipt.
-            if cells and page_width:
-                cutoff = None
-                for i in range(1, len(cells)):
-                    if (cells[i][0] > page_width * 0.70 and
-                            cells[i][0] - cells[i-1][2] > max(25, row[1] * 2) and
-                            # 금액이나 '금액' 제목이면 영수증 안의 칸이므로 자르지 않는다.
-                            not any(re.fullmatch(r"[₩\\]?[0-9][0-9,.]*원?|금액?|액|가격|AMOUNT|PRICE", c[1], re.I)
-                                    for c in cells[i:])):
-                        cutoff = i
-                        break
-                if cutoff is not None:
-                    cells = cells[:cutoff]
-            words.append(" ".join(t for x, t, right in cells))
-    return "\n".join(words) or annotation.text or ""
+    return receipt_parser.receipt_lines(response.full_text_annotation)
 
 
-def _parse_receipt_text(description):
-    import unicodedata
-    lines = [unicodedata.normalize("NFKC", x).strip() for x in description.splitlines() if x.strip()]
-    items = []; totals = []; pending_total = False; columns = []; section = "unknown"
-    number = r"(?<![\w])(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?![0-9,])"
-    skip = re.compile(r"사업자|등록번호|승인|카드번호|전화|TEL|주소|거스름|거슬러|받은금액|받은돈|부가세|과세|면세|공급가|할인|포인트|적립|주문번호|거래번호|가맹점번호|할부|매입사|카드종류|비밀번호|와이파이|테이블|봉사료|SERVICE|VAT|TAX|SUBTOTAL|소계", re.I)
-    total_label = re.compile(r"결제대상금액|총합계?|총결제금액|실결제금액|결제금액|받을금액|청구금액|총금액|총액|합계|합계금액|TOTAL|AMOUNTDUE", re.I)
-    for line in lines:
-        compact = re.sub(r"\s+", "", line)
-        line = re.sub(r"(?<=\d)\s*,\s*(?=\d{3}(?:\D|$))", ",", line)
-        # Section boundaries prevent footer and approval data becoming products.
-        if re.search(r"승인정보|결제내역|결제정보|하단문구|바코드", compact):
-            section = "payment"
-        if re.search(r"상품명|품목명|상품내역", compact):
-            section = "items"
-        matches = list(re.finditer(number, line))
-        values = [int(m.group().replace(",", "")) for m in matches]
-        if skip.search(compact) or re.search(r"\d{2,4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}:\d{2}", line):
-            pending_total = False; continue
-        if total_label.search(compact):
-            rank = 5 if re.match(r"^(?:결제대상금액|총합계?|합계|총결제금액|실결제금액)",compact) else 3 if re.search(r"실결제|총결제|결제금액|받을금액|청구",compact) else 2
-            if values and 0 < values[-1] <= 1_000_000_000:
-                totals.append((rank,values[-1]))
-            pending_total = rank if not values else False
-            continue
-        if pending_total:
-            prior_rank = pending_total
-            pending_total = False
-            if len(values)==1 and not re.search(r"[가-힣A-Za-z]",line):
-                if 0 < values[0] <= 1_000_000_000: totals.append((prior_rank,values[0]))
-                continue
-        line = re.sub(r"^(?:[0-9]{2,3}\*?\s+)(?=[가-힣A-Za-z(])", "", line) if section == "items" else line
-        labels = re.findall(r"단가|수량|금액|수량|가격|QTY|QUANTITY|AMOUNT|PRICE",compact,re.I)
-        if len(labels)>=2 and ('수량' in labels or any(x.upper() in ('QTY','QUANTITY') for x in labels)):
-            columns = labels; continue
-        if section == "payment" or not matches: continue
-        # Only numeric columns at the end of an item row; product-name digits are not quantities.
-        tail = re.search(r"((?:[0-9][0-9,]*\s*(?:원|개|병|잔|인분)?\s+)*[0-9][0-9,]*\s*(?:원|개|병|잔|인분)?)$",line)
-        if not tail: continue
-        name = line[:tail.start()].strip(' .:-₩')
-        if not name or not re.search(r"[가-힣A-Za-z]",name): continue
-        nums = re.findall(r"[0-9][0-9,]*",tail.group())
-        if any(not re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+",v) for v in nums): continue
-        nums = [int(v.replace(',','')) for v in nums]
-        if not nums: continue
-        qty=1; amount=nums[-1]
-        # Three numeric columns are ambiguous even when a header was found:
-        # stores swap unit-price and quantity order. Handle them by arithmetic below.
-        if len(nums) > 3 and nums[-3]*nums[-2] == nums[-1]:
-            name += ' ' + ' '.join(map(str,nums[:-3]))
-            nums = nums[-3:]
-        if columns and len(nums)==len(columns) and len(nums) != 3:
-            mapped={k.upper():v for k,v in zip(columns,nums)}
-            qty=mapped.get('수량',mapped.get('QTY',mapped.get('QUANTITY',1)))
-            amount=mapped.get('금액',mapped.get('AMOUNT'))
-            if amount is None:
-                unit=mapped.get('단가',mapped.get('PRICE',mapped.get('가격')))
-                if unit is None: continue
-                amount=unit*qty
-        elif len(nums)==3:
-            # Korean receipts commonly print either qty/unit/amount or unit/qty/amount.
-            if re.search(r"단가\s*수량", "".join(columns)) and nums[0]*nums[1]==nums[2]:
-                unit, qty, amount = nums
-            elif 1 <= nums[0] <= 1000 and nums[0] * nums[1] == nums[2]:
-                qty, unit, amount = nums
-            elif 1 <= nums[1] <= 1000 and nums[0] * nums[1] == nums[2]:
-                unit, qty, amount = nums
-            else:
-                continue
-        elif len(nums)==2:
-            if 1<=nums[0]<=1000 and nums[1]>nums[0]: qty,amount=nums
-            elif 1<=nums[1]<=1000 and nums[0]>nums[1]:
-                # Without column labels, price/quantity is ambiguous: do not guess.
-                continue
-            else: continue
-        elif len(nums)>3: continue
-        if 1<=qty<=1000 and 0<amount<=1_000_000_000:
-            items.append({'item':name,'qty':qty,'price':amount})
-    total = max(reversed(totals),key=lambda t:t[0])[1] if totals else sum(x['price'] for x in items)
-    return items,total
+def _parse_receipt_text(text):
+    result = receipt_parser.parse_receipt(text)
+    return result["items"], result["total"]
 
 
 @app.route("/api/ocr", methods=["POST"])
@@ -1344,46 +1197,50 @@ def ocr_receipt():
     if security.limited(db(), "ocr", user_key, 150, 86400) or security.hit(db(), "ocr", user_key, 40, 3600):
         return too_many("영수증 인식을 너무 많이 사용했어요. 잠시 후 다시 시도하거나 직접 입력해 주세요.", 3600)
     try:
-        prepared_image, image_meta = _prepare_receipt_image(image_bytes)
         client = _vision_client()
-        response = client.document_text_detection(
-            image=vision.Image(content=prepared_image),
-            image_context=vision.ImageContext(language_hints=["ko", "en"]),
-            timeout=45)
-        if response.error.message:
-            raise RuntimeError(response.error.message)
-        texts = response.text_annotations
-        if not texts:
-            return jsonify({"items": [], "total": 0, "raw_text": ""})
-        raw_text = _receipt_lines(response) or texts[0].description or ""
-        items, total = _parse_receipt_text(raw_text)
-        confidence = _ocr_quality(items, total, raw_text)
-        # A clean original can occasionally beat aggressive enhancement. Retry only
-        # when the structured result is weak, keeping normal OCR to one API call.
-        if confidence < 0.45 and prepared_image != image_bytes:
-            original = client.document_text_detection(
-                image=vision.Image(content=image_bytes),
+
+        def read(content):
+            response = client.document_text_detection(
+                image=vision.Image(content=content),
                 image_context=vision.ImageContext(language_hints=["ko", "en"]), timeout=45)
-            if not original.error.message and original.text_annotations:
-                candidate_text = _receipt_lines(original) or original.text_annotations[0].description or ""
-                candidate_items, candidate_total = _parse_receipt_text(candidate_text)
-                candidate_confidence = _ocr_quality(candidate_items, candidate_total, candidate_text)
-                if candidate_confidence > confidence:
-                    raw_text, items, total, confidence = candidate_text, candidate_items, candidate_total, candidate_confidence
-                    image_meta["fallback_original"] = True
+            if response.error.message:
+                raise RuntimeError(response.error.message)
+            text = _receipt_lines(response) if response.text_annotations else ""
+            found = receipt_parser.parse_receipt(text)
+            return receipt_parser.quality(found), text, found
+
+        # 원본을 먼저 읽는다. 메뉴 금액의 합이 총액과 맞지 않을 때만 그림자를 지운 사진으로 한 번 더 읽고 나은 쪽을 쓴다.
+        confidence, raw_text, found = read(image_bytes)
+        image_meta = {"preprocessed": False, "reads": 1}
+        if confidence < 0.9:
+            prepared_image, meta = _prepare_receipt_image(image_bytes)
+            if meta["preprocessed"]:
+                try:
+                    second = read(prepared_image)
+                except Exception:
+                    app.logger.exception("Second OCR read failed: %s", g.trace_id)
+                    second = (-1, "", None)
+                image_meta["reads"] = 2
+                if second[0] > confidence:
+                    confidence, raw_text, found = second
+                    image_meta.update(meta)
+        items, total = found["items"], found["total"]
+        # 영수증 내용은 남기지 않고 결과가 좋았는지만 기록한다.
+        app.logger.warning("OCR %s: items=%d verified=%s confidence=%s reads=%d", g.trace_id, len(items),
+                           found["verified"], confidence, image_meta["reads"])
         warnings = []
         if not items:
-            warnings.append("상품 행을 인식하지 못했습니다. 수량과 금액을 직접 확인해 주세요.")
-        if items and sum(x["price"] for x in items) != total:
-            warnings.append("상품 금액 합계와 총액이 다릅니다. 누락 상품 또는 할인 여부를 확인해 주세요.")
-        if not re.search(r"총합|합계|총액|결제|TOTAL", re.sub(r"\s+", "", raw_text), re.I):
-            warnings.append("총액 표시를 찾지 못해 인식한 상품 금액 합계를 사용했습니다.")
-        if confidence < 0.7:
-            warnings.append(f"인식 신뢰도 {round(confidence * 100)}%입니다. 저장 전 품목과 총액을 확인해 주세요.")
+            warnings.append("메뉴를 찾지 못했어요. 영수증 전체가 나오게 다시 찍거나 직접 입력해 주세요.")
+        elif found["discount"] and sum(x["price"] for x in items) != total:
+            warnings.append(f"할인 {found['discount']:,}원이 있어요. 메뉴 금액과 총액을 확인해 주세요.")
+        elif found["labelled"] and not found["verified"]:
+            warnings.append("메뉴 금액을 더한 값이 총액과 달라요. 빠지거나 잘못 읽은 메뉴가 있는지 확인해 주세요.")
+        elif not found["labelled"]:
+            warnings.append("총액을 찾지 못해 메뉴 금액을 더한 값을 넣었어요. 총액을 확인해 주세요.")
         return jsonify({"items": items, "total": total, "raw_text": raw_text,
                         "warnings": warnings, "needs_review": bool(warnings),
                         "confidence": confidence, "image_processing": image_meta,
-                        "ocr_revision": "receipt-v5"})
+                        "ocr_revision": "receipt-v6"})
     except Exception:
         # 내부 설정이나 키 정보가 섞일 수 있어 자세한 내용은 서버 로그에만 남긴다.
         app.logger.exception("OCR failed: %s", g.trace_id)

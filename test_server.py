@@ -172,6 +172,56 @@ class ServerTest(unittest.TestCase):
             self.assertEqual([i["price"] for i in items], [30000, 9000], degree)
             self.assertEqual(total, 39000, degree)
 
+    def fake_vision(self, *pages):
+        """차례대로 정해 둔 글자를 돌려주는 가짜 Vision."""
+        from types import SimpleNamespace as Box
+        calls = []
+
+        class Client:
+            def document_text_detection(self, image, **_):
+                calls.append(image.content)
+                text = pages[min(len(calls), len(pages)) - 1]
+                return Box(error=Box(message=""), text_annotations=[1] if text else [],
+                           full_text_annotation=Box(text=text, pages=[]))
+        fake = Box(Image=lambda content: Box(content=content), ImageContext=lambda **k: None, ImageAnnotatorClient=Client)
+        server._vision_client.cache_clear()
+        old, server.vision = server.vision, fake
+        self.addCleanup(lambda: (setattr(server, "vision", old), server._vision_client.cache_clear()))
+        return calls
+
+    def read_photo(self, size=(900, 1600)):
+        from PIL import Image
+        photo = io.BytesIO(); Image.new("L", size, 230).save(photo, "JPEG"); photo.seek(0)
+        a = self.user("가")
+        return self.c.post("/api/ocr", data={"image": (photo, "a.jpg", "image/jpeg")},
+                           headers={"Authorization": "Bearer " + a["token"]})
+
+    def test_ocr_reads_once_when_total_matches(self):
+        calls = self.fake_vision("라면 2 8,000\n김밥 1 3,500\n합계 11,500")
+        r = self.read_photo()
+        self.assertEqual((r.json["total"], len(r.json["items"]), len(calls)), (11500, 2, 1))
+        self.assertEqual(r.json["warnings"], [])
+
+    def test_ocr_reads_again_and_keeps_better(self):
+        calls = self.fake_vision("라면 2 8,000\n합계 11,500", "라면 2 8,000\n김밥 1 3,500\n합계 11,500")
+        r = self.read_photo()
+        self.assertEqual((len(r.json["items"]), len(calls)), (2, 2))
+
+    def test_long_receipt_keeps_letter_size(self):
+        self.assertEqual(server._photo_size((3000, 4000)), (1800, 2400))
+        self.assertEqual(server._photo_size((1000, 5000)), (1000, 5000))
+
+    def test_receipt_layouts(self):
+        read = lambda text: [(i["item"], i["qty"], i["price"]) for i in server._parse_receipt_text(text)[0]]
+        self.assertEqual(read("참치마요\n8801056012345 1,200 2 2,400\n합계 2,400"), [("참치마요", 2, 2400)])   # 두 줄
+        self.assertEqual(read("신라면 48,000 3\n콜라 500 2,000 1\n합계 50,000"), [("신라면", 3, 48000), ("콜라 500", 1, 2000)])
+        self.assertEqual(read("삼겹살 16,000 3 48,000 *\n합계 48,000"), [("삼겹살", 3, 48000)])               # 과세 표시
+        self.assertEqual(read("상품(코드) 단가 수량 금액\n001 P굿모닝우유 900ML [2,150]\n*8801104210645 1,350 1 1,350\n"
+                              "002 P양파 .\n*231973 3.300 1 3.300\n판 매 총 액: 4,650"),
+                         [("굿모닝우유 900ML", 1, 1350), ("양파", 1, 3300)])                                  # 농협
+        self.assertEqual(read("목살 15.000 2 30.000\n합 계 30,000"), [("목살", 2, 30000)])                    # 쉼표를 마침표로
+        self.assertEqual(read("삼겹살 16,000 3\n합계 48,000"), [("삼겹살", 3, 48000)])                        # 단가와 수량만
+
     def test_ocr_rejects_fake_image(self):
         a = self.user("가")
         old, server.vision = server.vision, object()

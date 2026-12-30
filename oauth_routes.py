@@ -3,11 +3,13 @@ import datetime
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
 import time
 from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from flask import jsonify, redirect, request
 from oauth_config import get_callback_uri
@@ -20,6 +22,33 @@ PROVIDERS = {
 }
 SAFE = re.compile(r'[0-9a-f]{64}')
 SESSION_TTL_DAYS = 30
+
+log = logging.getLogger("dcw.oauth")
+
+
+def failure_code(error):
+    """제공자가 거절한 이유를 짧은 코드로 바꾼다. status 칸이 16자라 그 안에서 만든다."""
+    if isinstance(error, HTTPError):
+        try:
+            data = json.loads(error.read(4096))
+        except Exception:
+            data = {}
+        code = str(data.get("error_code") or data.get("error") or error.code)
+        code = re.sub(r"[^A-Za-z0-9_]", "", code)[:12]
+        log.warning("OAuth provider rejected the request: http=%s code=%s", error.code, code)
+        return ("err_" + (code or "unknown"))[:16]
+    if isinstance(error, (URLError, TimeoutError)):
+        log.warning("OAuth provider unreachable: %s", type(error).__name__)
+        return "err_network"
+    log.warning("OAuth login failed: %s", type(error).__name__)
+    return None
+
+
+def create_tables(conn):
+    uid = 'BIGINT UNSIGNED' if conn.engine == 'mysql' else 'INTEGER'
+    conn.execute('CREATE TABLE IF NOT EXISTS oauth_pending (state VARCHAR(64) PRIMARY KEY, provider VARCHAR(10) NOT NULL, proof VARCHAR(64) NOT NULL, browser VARCHAR(64), expires BIGINT NOT NULL, status VARCHAR(16) NOT NULL, user_id '+uid+')')
+    conn.execute('CREATE TABLE IF NOT EXISTS oauth_identities (provider VARCHAR(10) NOT NULL, subject_hash VARCHAR(64) NOT NULL, user_id '+uid+' NOT NULL, PRIMARY KEY (provider,subject_hash), FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)')
+
 
 def digest(value):
     return hashlib.sha256(value.encode('ascii')).hexdigest()
@@ -102,9 +131,7 @@ def register_oauth(app, db):
         security.ensure_rate_table(conn)
         if security.hit(conn, 'oauth-ip', security.client_ip(), 80, 600):
             return jsonify(error='로그인 시도가 너무 많아요. 10분 뒤 다시 시도해 주세요.'), 429
-        uid = 'BIGINT UNSIGNED' if conn.engine == 'mysql' else 'INTEGER'
-        conn.execute('CREATE TABLE IF NOT EXISTS oauth_pending (state VARCHAR(64) PRIMARY KEY, provider VARCHAR(10) NOT NULL, proof VARCHAR(64) NOT NULL, browser VARCHAR(64), expires BIGINT NOT NULL, status VARCHAR(16) NOT NULL, user_id '+uid+')')
-        conn.execute('CREATE TABLE IF NOT EXISTS oauth_identities (provider VARCHAR(10) NOT NULL, subject_hash VARCHAR(64) NOT NULL, user_id '+uid+' NOT NULL, PRIMARY KEY (provider,subject_hash), FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)')
+        create_tables(conn)
         now = int(time.time())
         conn.execute('DELETE FROM oauth_pending WHERE expires <= ?', (now,))
         state = secrets.token_hex(32)
@@ -148,6 +175,7 @@ def register_oauth(app, db):
             return '로그인 설정을 확인하세요.', 503
         browser = secrets.token_hex(32)
         conn = db()
+        create_tables(conn)
         changed = conn.execute("UPDATE oauth_pending SET browser=?,status='waiting' WHERE state=? AND provider=? AND expires>? AND status='new'", (digest(browser),state,provider,int(time.time()))).rowcount
         conn.commit()
         if changed != 1:
@@ -156,9 +184,9 @@ def register_oauth(app, db):
         if provider == 'google':
             form.update(scope='openid email profile', prompt='select_account')
         else:
-            # Explicitly request Kakao's nickname consent item so it is included
-            # in the user profile returned to the app.
-            form['scope'] = 'profile_nickname'
+            # 동의항목(scope)을 직접 요청하면 콘솔 설정과 다를 때 KOE205로 막힌다.
+            # 보내지 않으면 카카오가 콘솔에 설정된 항목만 알아서 묻는다.
+            pass
         response = redirect(
 
             auth + "?" + urlencode(form)
@@ -251,9 +279,6 @@ def register_oauth(app, db):
                 raise ValueError('Missing account identifier')
             sub_hash = hashlib.sha256(str(subject).encode()).hexdigest()
             nickname = kakao_nickname(profile) if provider == "kakao" else None
-            if provider == "kakao" and not nickname:
-                failure = "nickname_consent_required"
-                raise ValueError("Kakao nickname consent is required")
 
             name = (
 
@@ -312,7 +337,12 @@ def register_oauth(app, db):
             conn.execute("UPDATE oauth_pending SET status='ready',user_id=? WHERE state=? AND status='working'",(uid,state))
             conn.commit()
             message = '인증이 끝났습니다. DCW 앱으로 돌아가세요.'
-        except Exception:
+        except Exception as error:
+            if failure == 'failed' and request.args.get('error'):
+                failure = ('err_' + re.sub(r'[^A-Za-z0-9_]', '', request.args['error']))[:16]
+                log.warning('OAuth authorize error: %s', failure)
+            elif failure == 'failed':
+                failure = failure_code(error) or failure
             conn.rollback()
             conn.execute("UPDATE oauth_pending SET status=? WHERE state=? AND status='working'",(failure,state))
             conn.commit()
@@ -502,6 +532,8 @@ def register_oauth(app, db):
 
         if status != "ready":
 
+            if status.startswith('err_'):
+                return jsonify(error='로그인 제공자가 요청을 거절했습니다.', reason='provider', code=status[4:]), 400
             return jsonify(
 
                 error="소셜 로그인이 취소됐거나 실패했습니다.",
